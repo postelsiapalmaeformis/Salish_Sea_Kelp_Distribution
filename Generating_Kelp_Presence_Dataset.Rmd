@@ -1,0 +1,1080 @@
+---
+title: "Generating_Kelp_Presence_Dataset"
+author: "Matt Csordas"
+date: "2023-12-05"
+output:
+    html_document:
+    toc: yes
+    toc_depth: 3
+    toc_float: yes
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Load the required packages
+```{r}
+library(tidyverse)
+library(terra)
+library(sf)
+library(cowplot)
+library(ggspatial)
+```
+
+# Load all of the datasets I will be incorporating
+```{r}
+#Lab ROV kelp records
+Baum_Kelp <- read.csv("./Raw_Kelp_Data/Baum_ROV_Kelp_Records.csv") %>% dplyr::filter(Site != "Broughtons") # to respect the wishes of BATI Nations for their data to not be used in this process
+
+#Newest BHM algae occurrence records 
+BHM_Kelp <- read.csv("./Raw_Kelp_Data/DFO_Data/BHM_habitat_final.csv")
+
+#read in the MSp habitat mapping data, both the old and new file as they seem to contain slightly different transects
+MSp_Kelp <- read.csv("./Raw_Kelp_Data/DFO_Data/MSp_habitat_final.csv")
+MSp_Kelp_new <- read.csv("./Raw_Kelp_Data/DFO_Data/MSp_Habitat_new.csv")
+
+#read in the green urchin survey habitat data, both the old and new file as they seem to contain slightly different transects
+GSU_hab <- read.csv("./Raw_Kelp_Data/DFO_Data/GSU_habitat.csv")
+GSU_hab_new <- read.csv("./Raw_Kelp_Data/DFO_Data/GSU_Habitat_new.csv")
+
+#read in the red urchin survey habitat data
+RSU_hab <- read.csv("./Raw_Kelp_Data/DFO_Data/RSU_habitat.csv")
+
+#read in the Washington kelp occurrence data
+WDNR_Kelp <- read.csv("./Raw_Kelp_Data/Washington_Data/Washington_Transect_Annotations.csv")
+
+#Read in the Reef Check Dataset
+RC_Wash <- read.csv("./Raw_Kelp_Data/Reef_Check/Algae_Washington_Survey_means_2025.csv")
+RC_Org <- read.csv("./Raw_Kelp_Data/Reef_Check/Algae_Oregon_Survey_means_2024.csv")
+RC_Cal <- read.csv("./Raw_Kelp_Data/Reef_Check/Algae_California_Survey_means_2025.csv")
+
+#Combine all of the reef check data into one 
+RC_Data <- rbind(RC_Wash, RC_Org, RC_Cal)
+
+#Set up a list of all kelp species abbreviations to use for later selection
+Kelp_List <- c("AA","AB","AF","AG","AL","AM","CO","CY","DF","DL","DM","DN","EG","EI","HE","LF","LG","LO","LS","LT","LY","MA","NT","PH","PL","PT","SA","ZO")
+```
+
+## Transform the DFO datasets so they can be combined easily
+
+### Clean the final BHM dataset
+```{r}
+#Turn HKey into a character variable
+BHM_Kelp$HKey <- as.character(BHM_Kelp$HKey)
+#Add "BHM" to the start of each HKey value 
+BHM_Kelp$HKey <- paste0("BHM", BHM_Kelp$HKey)
+#Add a column for survey type
+BHM_Kelp$Survey_Type <- "BHM"
+#Turn date into a separate column for day month and year
+BHM_Kelp$Year <- 0
+BHM_Kelp$Month <- 0
+BHM_Kelp$Day <- 0 
+for(i in 1:length(BHM_Kelp$Date)){
+  BHM_Kelp$Year[i] <- as.numeric(strsplit(BHM_Kelp$Date[i], "/")[[1]][3])
+  BHM_Kelp$Month[i] <- as.numeric(strsplit(BHM_Kelp$Date[i], "/")[[1]][1])
+  BHM_Kelp$Day[i] <- as.numeric(strsplit(BHM_Kelp$Date[i], "/")[[1]][2]) 
+}
+#filter out any record with no depth data 
+BHM_Kelp <- BHM_Kelp %>% filter(!is.na(CorDepthM))
+
+#Select columns we want to include in the final dataset
+BHM_Trim <- BHM_Kelp %>% dplyr::select(Survey_Type, HKey, latStart, lonStart, latEnd, lonEnd, Year, Month, Day, CorDepthM, AA, AB, AF, AG, AL, AM, CO, CY, DF, DL, DM, DN, EG, EI, HE, LF, LG, LO, LS, LT, LY, MA, NT, PH, PL, PT, SA, ZO)
+#Pivot the dataset longer to have one record per row
+BHM_Long <- BHM_Trim %>% pivot_longer(cols = all_of(Kelp_List), names_to = "Species", values_to = "Occurrence")
+#Rename columns
+colnames(BHM_Long) <- c("Survey_Type", "Transect","Start_Lat","Start_Long","End_Lat", "End_Long","Year","Month","Day","Depth","Species","Occurrence")
+#Filter for presences (aka ones not zeros)
+BHM_Presence <- BHM_Long %>% dplyr::filter(Occurrence == 1)
+```
+
+### Clean the MSp data
+```{r}
+#Change the Key value to a character
+MSp_Kelp$Key <- as.character(MSp_Kelp$Key)
+#Add "MSp" tothe beginning of the Key character
+MSp_Kelp$Key <- paste0("MSp", MSp_Kelp$Key)
+#filter out any record with no depth data 
+MSp_Kelp <- MSp_Kelp %>% filter(!is.na(CorDepthM))
+#Add a column for survey type
+MSp_Kelp$Survey_Type <- "MSp"
+#Turn the time column into a year, month, and day column
+for (i in 1:length(MSp_Kelp$Key)){
+  MSp_Kelp$Year[i] <- substr(MSp_Kelp$Time[i], start = 1, stop = 4)
+  MSp_Kelp$Month[i] <- substr(MSp_Kelp$Time[i], start = 6, stop = 7)
+  MSp_Kelp$Day[i] <- substr(MSp_Kelp$Time[i], start = 9, stop = 10)
+}
+MSp_Kelp$Year <- as.numeric(MSp_Kelp$Year)
+MSp_Kelp$Month <- as.numeric(MSp_Kelp$Month)
+MSp_Kelp$Day <- as.numeric(MSp_Kelp$Day)
+
+#Select columns we want to include in the final dataset
+MSp_Trim <- MSp_Kelp %>% dplyr::select(Survey_Type, Key, latStart, lonStart, latEnd, lonEnd, Year, Month, Day, CorDepthM, AA, AB, AF, AG, AL, AM, CO, CY, DF, DL, DM, DN, EG, EI, HE, LF, LG, LO, LS, LT, LY, MA, NT, PH, PL, PT, SA, ZO)
+#Pivot the dataset longer to have one record per row
+MSp_Long <- MSp_Trim %>% pivot_longer(cols = all_of(Kelp_List), names_to = "Species", values_to = "Occurrence")
+#Rename columns
+colnames(MSp_Long) <- c("Survey_Type", "Transect","Start_Lat","Start_Long","End_Lat", "End_Long","Year","Month","Day","Depth","Species","Occurrence")
+#Filter for presence (aka ones not zeros)
+MSp_Presence <- MSp_Long %>% filter(Occurrence == 1)
+```
+
+### Clean the new MSp data
+```{r}
+#Change the HKey value to a character
+MSp_Kelp_new$TransectSite <- as.character(MSp_Kelp_new$TransectSite)
+#Add "MSp" to the beginning of the Key character
+MSp_Kelp_new$TransectSite<- paste0("MSp", MSp_Kelp_new$TransectSite)
+#filter out any record with no depth data 
+MSp_Kelp_new <- MSp_Kelp_new %>% filter(!is.na(CorDepthM))
+#Add a column for survey type
+MSp_Kelp_new$Survey_Type <- "MSp"
+#Turn the time column into a year, month, and day column
+MSp_Kelp_new$Year <- 0
+MSp_Kelp_new$Month <- 0
+MSp_Kelp_new$Day <- 0 
+for(i in 1:length(MSp_Kelp_new$Date)){
+  MSp_Kelp_new$Year[i] <- as.numeric(strsplit(MSp_Kelp_new$Date[i], "/")[[1]][3])
+  MSp_Kelp_new$Month[i] <- as.numeric(strsplit(MSp_Kelp_new$Date[i], "/")[[1]][1])
+  MSp_Kelp_new$Day[i] <- as.numeric(strsplit(MSp_Kelp_new$Date[i], "/")[[1]][2]) 
+}
+#Add a dummy column for AA
+MSp_Kelp_new$AA <- 0
+
+#Select columns we want to include in the final dataset
+MSp_new_Trim <- MSp_Kelp_new %>% dplyr::select(Survey_Type, TransectSite, latStart, lonStart, latEnd, lonEnd, Year, Month, Day, CorDepthM, AA, AB, AF, AG, AL, AM, CO, CY, DF, DL, DM, DN, EG, EI, HE, LF, LG, LO, LS, LT, LY, MA, NT, PH, PL, PT, SA, ZO)
+#Pivot the dataset longer to have one record per row
+MSp_new_Long <- MSp_new_Trim %>% pivot_longer(cols = all_of(Kelp_List), names_to = "Species", values_to = "Occurrence")
+#Rename columns
+colnames(MSp_new_Long) <- c("Survey_Type", "Transect","Start_Lat","Start_Long","End_Lat", "End_Long","Year","Month","Day","Depth","Species","Occurrence")
+#Filter for presence (aka ones not zeros)
+MSp_new_Presence <- MSp_new_Long %>% filter(Occurrence == 1)
+```
+
+It appears that all of the old MSp data is included in the new file as well so only the new data will be added to the final dataset
+
+### Clean the GSU data
+```{r}
+#Turn HKey into a character variable
+GSU_hab$HKey <- as.character(GSU_hab$HKey)
+#Add "BHM" to the start of each HKey value 
+GSU_hab$HKey <- paste0("GSU", GSU_hab$HKey)
+#Add a column for survey type
+GSU_hab$Survey_Type <- "GSU"
+#Turn date into a separate column for day month and year
+GSU_hab$Year <- 0
+GSU_hab$Month <- 0
+GSU_hab$Day <- 0 
+for(i in 1:length(GSU_hab$HDate)){
+  GSU_hab$Year[i] <- as.numeric(strsplit(GSU_hab$HDate[i], "-")[[1]][1])
+  GSU_hab$Month[i] <- as.numeric(strsplit(GSU_hab$HDate[i], "-")[[1]][2])
+  GSU_hab$Day[i] <- as.numeric(strsplit(GSU_hab$HDate[i], "-")[[1]][3]) 
+}
+#filter out any record with no depth data 
+GSU_hab <- GSU_hab %>% filter(!is.na(ChartDepth))
+
+#Select columns we want to include in the final dataset
+GSU_Trim <- GSU_hab %>% dplyr::select(Survey_Type, HKey, LatStart, LonStart, LatEnd, LonEnd, Year, Month, Day, ChartDepth, AA, AB, AF, AG, AL, AM, CO, CY, DF, DL, DM, DN, EG, EI, HE, LF, LG, LO, LS, LT, LY, MA, NT, PH, PL, PT, SA, ZO)
+#Pivot the dataset longer to have one record per row
+GSU_Long <- GSU_Trim %>% pivot_longer(cols = all_of(Kelp_List), names_to = "Species", values_to = "Occurrence")
+#Rename columns
+colnames(GSU_Long) <- c("Survey_Type", "Transect","Start_Lat","Start_Long","End_Lat", "End_Long","Year","Month","Day","Depth","Species","Occurrence")
+#Filter for presences (aka ones not zeros)
+GSU_Presence <- GSU_Long %>% dplyr::filter(Occurrence == 1)
+```
+
+### Clean the new GSU data
+```{r}
+#Turn HKey into a character variable
+GSU_hab_new$HKey <- as.character(GSU_hab_new$HKey)
+#Add "BHM" to the start of each HKey value 
+GSU_hab_new$HKey <- paste0("GSU", GSU_hab_new$HKey)
+#Add a column for survey type
+GSU_hab_new$Survey_Type <- "GSU"
+#Turn date into a separate column for day month and year
+GSU_hab_new$Year <- 0
+GSU_hab_new$Month <- 0
+GSU_hab_new$Day <- 0 
+for(i in 1:length(GSU_hab_new$Date)){
+  GSU_hab_new$Year[i] <- as.numeric(strsplit(GSU_hab_new$Date[i], "/")[[1]][3])
+  GSU_hab_new$Month[i] <- as.numeric(strsplit(GSU_hab_new$Date[i], "/")[[1]][1])
+  GSU_hab_new$Day[i] <- as.numeric(strsplit(GSU_hab_new$Date[i], "/")[[1]][2]) 
+}
+#filter out any record with no depth data 
+GSU_hab_new <- GSU_hab_new %>% filter(!is.na(ChartDepth))
+#Create a dummy column for DF, DN, LF, and MA
+GSU_hab_new$DF <- 0
+GSU_hab_new$DN <- 0
+GSU_hab_new$LF <- 0
+GSU_hab_new$MA <- 0
+
+#Select columns we want to include in the final dataset
+GSU_new_Trim <- GSU_hab_new %>% dplyr::select(Survey_Type, HKey, latStart, lonStart, latEnd, lonEnd, Year, Month, Day, ChartDepth, AA, AB, AF, AG, AL, AM, CO, CY, DF, DL, DM, DN, EG, EI, HE, LF, LG, LO, LS, LT, LY, MA, NT, PH, PL, PT, SA, ZO)
+#Pivot the dataset longer to have one record per row
+GSU_new_Long <- GSU_new_Trim %>% pivot_longer(cols = all_of(Kelp_List), names_to = "Species", values_to = "Occurrence")
+#Rename columns
+colnames(GSU_new_Long) <- c("Survey_Type", "Transect","Start_Lat","Start_Long","End_Lat", "End_Long","Year","Month","Day","Depth","Species","Occurrence")
+#Filter for presences (aka ones not zeros)
+GSU_new_Presence <- GSU_new_Long %>% dplyr::filter(Occurrence == 1)
+```
+
+It appears there are some GSU surveys included in the new data that aren't in the old dataset. However, there are also many surveys that are not included in the new dataset but can be found in the old one. As such I will combine the data from the old dataset with the data it is missing from the new dataset using HKey values and include this complete GSU dataset in the final DFO occurrence dataset
+
+### Join together the two GSU datasets into a final dataset incusive of all transects across both
+```{r}
+#Make a list of transects present in both datasets
+Intersect_list <- intersect(GSU_Long$Transect, GSU_new_Long$Transect)
+#Filter out the transects from the new dataset that aren't in this list
+GSU_new_Long_filtered <- GSU_new_Long %>% dplyr::filter(!Transect %in% Intersect_list)
+
+#Combine the datasets
+GSU_all_Long <- rbind(GSU_Long, GSU_new_Long_filtered)
+#Filter for presences
+GSU_all_Presence <- GSU_all_Long %>% dplyr::filter(Occurrence == 1)
+```
+
+### Clean the RSU data
+```{r}
+#Turn HKey into a character variable
+RSU_hab$HKey <- as.character(RSU_hab$HKey)
+#Add "BHM" to the start of each HKey value 
+RSU_hab$HKey <- paste0("RSU", RSU_hab$HKey)
+#Add a column for survey type
+RSU_hab$Survey_Type <- "RSU"
+#Turn date into a separate column for day month and year
+RSU_hab$Year <- 0
+RSU_hab$Month <- 0
+RSU_hab$Day <- 0 
+for(i in 1:length(RSU_hab$HDate)){
+  RSU_hab$Year[i] <- as.numeric(strsplit(RSU_hab$HDate[i], "-")[[1]][1])
+  RSU_hab$Month[i] <- as.numeric(strsplit(RSU_hab$HDate[i], "-")[[1]][2])
+  RSU_hab$Day[i] <- as.numeric(strsplit(RSU_hab$HDate[i], "-")[[1]][3]) 
+}
+#filter out any record with no depth data 
+RSU_hab <- RSU_hab %>% filter(!is.na(CorDepthM))
+
+#Select columns we want to include in the final dataset
+RSU_Trim <- RSU_hab %>% dplyr::select(Survey_Type, HKey, LatStart, LonStart, LatEnd, LonEnd, Year, Month, Day, CorDepthM, AA, AB, AF, AG, AL, AM, CO, CY, DF, DL, DM, DN, EG, EI, HE, LF, LG, LO, LS, LT, LY, MA, NT, PH, PL, PT, SA, ZO)
+#Pivot the dataset longer to have one record per row
+RSU_Long <- RSU_Trim %>% pivot_longer(cols = all_of(Kelp_List), names_to = "Species", values_to = "Occurrence")
+#Rename columns
+colnames(RSU_Long) <- c("Survey_Type", "Transect","Start_Lat","Start_Long","End_Lat", "End_Long","Year","Month","Day","Depth","Species","Occurrence")
+#Filter for presences (aka ones not zeros)
+RSU_Presence <- RSU_Long %>% dplyr::filter(Occurrence == 1)
+```
+
+### Combine DFO datasets
+```{r}
+#bind the datasets vertically
+DFO_Kelp_Presence_Final <- rbind(BHM_Presence, MSp_new_Presence, GSU_all_Presence, RSU_Presence)
+
+#Update species names from the DFO dataset to consolidate Alaria into a single species
+#Group Saccharina latissima and hedophyllum nigripes
+#Group Agarum clathratum and Neoagarum fimbriatum
+#Group desmarestia spp. into DL = ligulate desmarestia
+#change outdated species codes to new ones
+for (i in 1:length(DFO_Kelp_Presence_Final$Survey_Type)){
+  if (DFO_Kelp_Presence_Final$Species[i] == "AA" | DFO_Kelp_Presence_Final$Species[i] == "AL"){
+    DFO_Kelp_Presence_Final$Species[i] <- "AM"
+  }
+  if (DFO_Kelp_Presence_Final$Species[i] == "AF" | DFO_Kelp_Presence_Final$Species[i] == "AG" | DFO_Kelp_Presence_Final$Species[i] == "AB"){
+    DFO_Kelp_Presence_Final$Species[i] <- "NFAC"
+  }
+  if (DFO_Kelp_Presence_Final$Species[i] == "LG"){
+    DFO_Kelp_Presence_Final$Species[i] <- "SLHN"
+  }
+  if (DFO_Kelp_Presence_Final$Species[i] == "LS"){
+    DFO_Kelp_Presence_Final$Species[i] <- "SLHN"
+  }
+  if (DFO_Kelp_Presence_Final$Species[i] == "DF" | DFO_Kelp_Presence_Final$Species[i] == "DM"){
+    DFO_Kelp_Presence_Final$Species[i] <- "DL"
+  }
+  #Check for records with no end coordinate and make it slightly different from the start coordinate
+  if (is.na(DFO_Kelp_Presence_Final$End_Lat[i]) | DFO_Kelp_Presence_Final$End_Lat[i] == 0){
+    DFO_Kelp_Presence_Final$End_Lat[i] <- DFO_Kelp_Presence_Final$Start_Lat[i]
+  }
+  if (is.na(DFO_Kelp_Presence_Final$End_Long[i]) | DFO_Kelp_Presence_Final$End_Long[i] == 0){
+    DFO_Kelp_Presence_Final$End_Long[i] <- DFO_Kelp_Presence_Final$Start_Long[i]
+  }
+  if (DFO_Kelp_Presence_Final$Start_Lat[i] == DFO_Kelp_Presence_Final$End_Lat[i]){
+    DFO_Kelp_Presence_Final$End_Lat[i] <- DFO_Kelp_Presence_Final$End_Lat[i] + 0.000001
+  }
+  if (DFO_Kelp_Presence_Final$Start_Long[i] == DFO_Kelp_Presence_Final$End_Long[i]){
+    DFO_Kelp_Presence_Final$End_Long[i] <- DFO_Kelp_Presence_Final$End_Long[i] + 0.000001
+  }
+}
+
+#How many records for each species?
+DFO_Kelp_Record_Nums <- DFO_Kelp_Presence_Final %>% dplyr::group_by(Species) %>% dplyr::summarise(n())
+
+#write to a csv
+write.csv(DFO_Kelp_Presence_Final, "./Generated_Data/DFO_Kelp_Presence_BC_Final.csv")
+
+#Filter the dataframe to only include surveys post 2016
+DFO_Kelp_Presence_Final_Filtered <- DFO_Kelp_Presence_Final %>% dplyr::filter(Year >= 2017)
+```
+
+## Final Processing of the ROV data to match with DFO dataset
+```{r}
+#Create a column for depth which is just the average depth of the depth bin the record is from
+Baum_Kelp$Depth <- (Baum_Kelp$Max_Depth + Baum_Kelp$Min_Depth)/2
+#Create a column for occurrence (add ones to it as they are all present in this version of the dataset)
+Baum_Kelp$Occurrence <- 1
+
+#Adjust species column to match codes used in the adjusted DFO dataset
+#If there is no shore lat or long for a survey update to be nearly the same as the start long and lat
+#loop through all entries 
+for (i in 1:length(Baum_Kelp$Transect)){
+  if (Baum_Kelp$Species[i] == "Egregia menziesii"){
+    Baum_Kelp$Species[i] <- "EG"
+  }
+  if (Baum_Kelp$Species[i] == "Hedophyllum nigripes"){
+    Baum_Kelp$Species[i] <- "SLHN"
+  }
+  if (Baum_Kelp$Species[i] == "Laminaria setchellii"){
+    Baum_Kelp$Species[i] <- "LT"
+  }
+  if (Baum_Kelp$Species[i] == "Costaria costata"){
+    Baum_Kelp$Species[i] <- "CO"
+  }
+  if (Baum_Kelp$Species[i] == "Neoagarum fimbriatum/Agarum clathratum"){
+    Baum_Kelp$Species[i] <- "NFAC"
+  }
+  if (Baum_Kelp$Species[i] == "Saccharina latissima"){
+    Baum_Kelp$Species[i] <- "SLHN"
+  }
+  if (Baum_Kelp$Species[i] == "Alaria marginata"){
+    Baum_Kelp$Species[i] <- "AM"
+  }
+  if (Baum_Kelp$Species[i] == "Macrocystis pyrifera"){
+    Baum_Kelp$Species[i] <- "MA"
+  }
+  if (Baum_Kelp$Species[i] == "Phyllospadix"){
+    Baum_Kelp$Species[i] <- "PH"
+  }
+  if (Baum_Kelp$Species[i] == "Zostera"){
+    Baum_Kelp$Species[i] <- "ZO"
+  }
+  if (Baum_Kelp$Species[i] == "Pterygophora californica"){
+    Baum_Kelp$Species[i] <- "PT"
+  }
+  if (Baum_Kelp$Species[i] == "Pleurophycus gardneri"){
+    Baum_Kelp$Species[i] <- "PL"
+  }
+  if (Baum_Kelp$Species[i] == "Eisenia arborea"){
+    Baum_Kelp$Species[i] <- "EI"
+  }
+  if (Baum_Kelp$Species[i] == "Nereocystis luetkeana"){
+    Baum_Kelp$Species[i] <- "NT"
+  }
+  if (Baum_Kelp$Species[i] == "Sargassum muticum"){
+    Baum_Kelp$Species[i] <- "SA"
+  }
+  if (Baum_Kelp$Species[i] == "Cymathere triplicata"){
+    Baum_Kelp$Species[i] <- "CY"
+  }
+  if (Baum_Kelp$Species[i] == "Hedophyllum sessile"){
+    Baum_Kelp$Species[i] <- "HE"
+  }
+  if (Baum_Kelp$Species[i] == "Lessoniopsis littoralis"){
+    Baum_Kelp$Species[i] <- "LO"
+  }
+  if (Baum_Kelp$Species[i] == "Dictyoneurum"){
+    Baum_Kelp$Species[i] <- "DN"
+  }
+  if (Baum_Kelp$Species[i] == "Desmarestia ligulata" | Baum_Kelp$Species[i] == "Ligulate desmarestia"){
+    Baum_Kelp$Species[i] <- "DL"
+  }
+  if (is.na(Baum_Kelp$Shore_Lat[i])){
+    Baum_Kelp$Shore_Lat[i] <- Baum_Kelp$Start_Lat[i]
+  }
+  if (is.na(Baum_Kelp$Shore_Long[i])){
+    Baum_Kelp$Shore_Long[i] <- Baum_Kelp$Start_Long[i]
+  }
+  if (Baum_Kelp$Start_Lat[i] == Baum_Kelp$Shore_Lat[i]){
+    Baum_Kelp$Shore_Lat[i] <- Baum_Kelp$Shore_Lat[i] + 0.000001
+  }
+  if (Baum_Kelp$Start_Long[i] == Baum_Kelp$Shore_Long[i]){
+    Baum_Kelp$Shore_Long[i] <- Baum_Kelp$Shore_Long[i] + 0.000001
+  }
+}
+
+#Select the columns I want in order to match the BHM dataset
+ROV_Presence <- Baum_Kelp %>% dplyr::select(Survey_Type, Transect, Start_Lat, Start_Long, Shore_Lat, Shore_Long, Year, Month, Day, Depth, Species, Occurrence)
+#rename the columns
+colnames(ROV_Presence) <- c("Survey_Type", "Transect", "Start_Lat", "Start_Long", "End_Lat",  "End_Long", "Year", "Month", "Day", "Depth", "Species", "Occurrence")
+```
+
+## Combine DFO and ROV datasets
+```{r}
+#bind the datasets vertically
+Kelp_Presence_Final <- rbind(ROV_Presence, DFO_Kelp_Presence_Final_Filtered)
+
+#How many records for each species?
+Kelp_Record_Nums <- Kelp_Presence_Final %>% dplyr::group_by(Species) %>% dplyr::summarise(n())
+
+#write to a csv
+write.csv(Kelp_Presence_Final, "./Generated_Data/Kelp_Presence_BC_Final.csv") 
+```
+
+## Plot the depth distribution of kelp records from the BC datasets
+This is to done to get an idea of generally how deep these species are occurring to validate the cutoffs that we selected when clamping our bathymetry during predictor layer creation.
+```{r}
+#Load in required data
+Kelp_Presence_Final <- read.csv("./Generated_Data/Kelp_Presence_BC_Final.csv")
+BC_Mask <- terra::vect("./BC_Buffer/BC_Buffer.shp") %>% terra::project("epsg:3005")
+
+#Trim to the surveys used in the BC region
+Kelp_Presence_Final_Points <- sf::st_as_sf(Kelp_Presence_Final, coords = c("Start_Long", "Start_Lat")) %>% sf::st_set_crs(4326)
+Kelp_Presence_Final_Vect <- terra::vect(Kelp_Presence_Final_Points) %>% terra::project(crs(BC_Mask)) %>% terra::mask(BC_Mask)
+Kelp_Presence_Final_df <- terra::as.data.frame(Kelp_Presence_Final_Vect)
+
+#How many records for each species?
+Kelp_Record_Nums <- Kelp_Presence_Final_df %>% dplyr::group_by(Species) %>% dplyr::summarise(n())
+
+Depth_Plot <- ggplot(Kelp_Presence_Final_df, aes(x=Depth, y =Species))+ theme_cowplot() + geom_boxplot() + scale_y_discrete(limits=rev) + xlab("Depth (m)") + ylab("Species Code") + geom_vline(xintercept = 18, linetype = "dashed", color = "black", size = 0.75) 
+Depth_Plot
+ggsave2(filename = "./Plots/Kelp_Depth_Plot.jpeg", plot = Depth_Plot, scale = 1, height = 100, width = 175, units = "mm")
+```
+
+# Take the Washington Kelp Data and associate each occurrence with transect metadata and a spatial point based on video time and GPS points from the surveys
+```{r}
+#Load in the metadata for the Washington surveys
+WDNR_metadata <- read.csv("./Raw_Kelp_Data/Washington_Data/macroalgae_sitelist_2023.csv")
+#Read in the Salish Sea mask
+SS_Mask <- terra::vect("./Salish_Sea_Mask/salish_sea_basin_boundary.shp") %>% terra::project("epsg:3005")
+#Load the Final DEM
+DEM_Final <- terra::rast("./Processed_Enviro_Data/DEM_Final.tif") %>% terra::mask(SS_Mask)
+
+#Load the spatial points from the Washington surveys 
+WDNR_2020_points <- terra::vect("./Raw_Kelp_Data/Washington_Data/2020_transect_points.shp") %>% terra::project(crs(DEM_Final))
+WDNR_2020_df <- sf::st_as_sf(WDNR_2020_points) %>% dplyr::mutate(x = sf::st_coordinates(.)[,1], y = sf::st_coordinates(.)[,2]) %>% st_drop_geometry()
+WDNR_2019_points <- terra::vect("./Raw_Kelp_Data/Washington_Data/2019_transect_points.shp") %>% terra::project(crs(DEM_Final))
+WDNR_2019_df <- sf::st_as_sf(WDNR_2019_points) %>% dplyr::mutate(x = sf::st_coordinates(.)[,1], y = sf::st_coordinates(.)[,2]) %>% st_drop_geometry()
+
+#Combine the point dataframes 
+WDNR_df <- rbind(WDNR_2019_df, WDNR_2020_df)
+
+#Associate the Kelp Occurrence Data with the metadata
+
+#Create a site ID code for each kelp occurrence record
+WDNR_Kelp$site_code <- paste0(WDNR_Kelp$Letter.ID,WDNR_Kelp$Number.ID)
+for (i in 1:length(WDNR_Kelp$site_code)){
+  if (nchar(as.character(WDNR_Kelp$Number.ID[i])) == 2){
+    WDNR_Kelp$site_code[i] <- paste0(WDNR_Kelp$Letter.ID[i],"00",WDNR_Kelp$Number.ID[i])
+  }
+  if (nchar(as.character(WDNR_Kelp$Number.ID[i])) == 3){
+    WDNR_Kelp$site_code[i] <- paste0(WDNR_Kelp$Letter.ID[i],"0",WDNR_Kelp$Number.ID[i])
+  }
+}
+
+#Merge the kelp occurrence and metadata by sitecode
+WDNR_data <- merge(WDNR_Kelp, WDNR_metadata, by = "site_code")
+#Check that year always lines up
+WDNR_data$ydiff <- WDNR_data$Year-WDNR_data$survey_year
+unique(WDNR_data$ydiff)
+
+#It seems I wasn't given metadata for all of the transects and it doesn't add any new information I need anyways so I will just use the kelp occurrence data and try to associate this with point data from each survey
+
+#Convert the date/time column to an actual date time format
+WDNR_df$date_time_ <- as.POSIXct(WDNR_df$date_time_)
+#Split the time string in the kelp annotation data into minutes and seconds into the video
+WDNR_Kelp$seconds <- 0
+for (i in 1:length(WDNR_Kelp$Letter.ID)){
+  WDNR_times <- (strsplit(WDNR_Kelp$Video.Time[i], ":"))
+  WDNR_Kelp$seconds[i] <- as.numeric(WDNR_times[[1]][1])*60 + as.numeric(WDNR_times[[1]][2])
+}
+
+#Write a loop to associate each kelp occurrence with its closest in time spatial GPS point
+WDNR_Kelp$Depth <- -1000
+WDNR_Kelp$x <- 0
+WDNR_Kelp$y <- 0
+for (i in 1:length(WDNR_Kelp$Letter.ID)){
+  point_sub <- WDNR_df %>% dplyr::filter(site_code == WDNR_Kelp$site_code[i])
+  if (nrow(point_sub) != 0){
+    time_stamp <- point_sub$date_time_[1] + WDNR_Kelp$seconds[i]
+    point_sub_2 <- point_sub %>% dplyr::filter(depth_inte >= -100)
+    point_sub_2$framediff <- abs(as.numeric(point_sub_2$date_time_ - time_stamp))
+    lowest_diff <- min(abs(point_sub_2$framediff))
+    point_sub_3 <- point_sub_2 %>% dplyr::filter(framediff == lowest_diff)
+    WDNR_Kelp$Depth[i] <- mean(point_sub_3$depth_inte)
+    WDNR_Kelp$x[i] <-mean(point_sub_3$x)
+    WDNR_Kelp$y[i] <-mean(point_sub_3$y)
+  }
+}
+
+#Clean up the Wasington Kelp Dataset
+WDNR_Kelp_Clean <- WDNR_Kelp %>% dplyr::filter(!is.nan(Depth))
+
+#Turn the species column into the correct notation
+unique(WDNR_Kelp_Clean$Kelp.ID)
+
+for (i in 1:length(WDNR_Kelp_Clean$Kelp.ID)){
+  if (grepl("Sacc", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "SLHN"
+  }
+  if (grepl("sessile", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "HE"
+  }
+  if (grepl("Neo", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "NFAC"
+  }
+  if (grepl("nigripes", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "SLHN"
+  }
+  if (grepl("costata", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "CO"
+  }
+  if (grepl("Cyma", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "CY"
+  }
+  if (grepl("Alaria", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "AM"
+  }
+  if (grepl("Zostera", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "ZO"
+  }
+  if (grepl("Sarg", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "SA"
+  }
+  if (grepl("Pter", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "PT"
+  }
+  if (grepl("Desm", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "DL"
+  }
+  if (grepl("Ligu", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "DL"
+  }
+  if (grepl("setch", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "LT"
+  }
+  if (grepl("Nereo", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "NT"
+  }
+  if (grepl("Pleur", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "PL"
+  }
+  if (grepl("Macrocystis", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "MA"
+  }
+  if (grepl("Cymath", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "CY"
+  }
+  if (grepl("Egregia", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "EG"
+  }
+  if (grepl("Phyllo", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "PH"
+  }
+  if (grepl("Dict", WDNR_Kelp_Clean$Kelp.ID[i])){
+    WDNR_Kelp_Clean$Kelp.ID[i] <- "DN"
+  }
+}
+
+#Covert from ft to m
+WDNR_Kelp_Clean$Depth <- WDNR_Kelp_Clean$Depth*0.3048
+#Create a unique transect identifier
+WDNR_Kelp_Clean$Transect <- paste0(WDNR_Kelp_Clean$site_code,"-",WDNR_Kelp_Clean$Track)
+WDNR_Kelp_Clean$Survey_Type <- "WDNR"
+WDNR_Kelp_Clean$Occurrence <- 1
+
+#Final Washinton kelp df
+WDNR_Kelp_Final <- WDNR_Kelp_Clean %>% dplyr::select(Survey_Type, site_code, Transect, Year, Depth, Substrate, Kelp.ID, Occurrence, x, y)
+colnames(WDNR_Kelp_Final) <- c("Survey_Type", "Site", "Transect", "Year", "Depth", "Substrate_Cat", "Species", "Occurrence", "x", "y")
+
+#write the data to a csv
+write.csv(WDNR_Kelp_Final,"./Generated_Data/WDNR_Kelp_Presence_Final.csv")
+
+#Create points for each record
+WDNR_Kelp_Points <- WDNR_Kelp_Final %>% sf::st_as_sf(coords = c("x", "y")) %>% sf::st_set_crs(crs(WDNR_2019_points)) %>% terra::vect()
+#write to a shapefile
+terra::writeVector(WDNR_Kelp_Points, "./Occurrence_Lines/WDNR_Kelp_Points.shp", overwrite = TRUE)
+
+#read back in the data as a vector in terra
+WDNR_Kelp_Points <- terra::vect("./Occurrence_Lines/WDNR_Kelp_Points.shp")
+```
+
+# Process the reef check data into the same format as the WDNR Points
+```{r}
+#Add a column specifying the survey type
+RC_Data$Survey_Type <- "Reef_Check"
+#Change the site name into a unique site/year identifier by combining the current site name and year into its own column
+RC_Data$Transect <- paste0("RC_", RC_Data$Site, "_", RC_Data$Year)
+#Extract the month and day from the date column also change all species common names to the identifiers used in the other datasets
+RC_Data$Month <- 0
+RC_Data$Day <- 0 
+for (i in 1:nrow(RC_Data)){
+  #set month and day
+  RC_Data$Month[i] <- as.numeric(strsplit(RC_Data$Date[i], "-")[[1]][2])
+  RC_Data$Day[i] <- as.numeric(strsplit(RC_Data$Date[i], "-")[[1]][3]) 
+  
+  #change species common names to ID codes
+  if (RC_Data$Classcode[i] == "Acid Weed"){
+    RC_Data$Classcode[i] <- "DL"
+  }
+  if (RC_Data$Classcode[i] == "Broad-Ribbed Kelp" | RC_Data$Classcode[i] == "Broad-ribbed kelp"){
+    RC_Data$Classcode[i] <- "PL"
+  }
+  if (RC_Data$Classcode[i] == "Bull Kelp"){
+    RC_Data$Classcode[i] <- "NT"
+  }
+  if (RC_Data$Classcode[i] == "Feather Boa Kelp"){
+    RC_Data$Classcode[i] <- "EG"
+  }
+  if (RC_Data$Classcode[i] == "Five-Ribbed Kelp"){
+    RC_Data$Classcode[i] <- "CO"
+  }
+  if (RC_Data$Classcode[i] == "Giant Kelp"){
+    RC_Data$Classcode[i] <- "MA"
+  }
+  if (RC_Data$Classcode[i] == "Sieve Kelp"){
+    RC_Data$Classcode[i] <- "NFAC"
+  }
+  if (RC_Data$Classcode[i] == "Sugar Kelp"){
+    RC_Data$Classcode[i] <- "SLHN"
+  }
+  if (RC_Data$Classcode[i] == "Three-Ribbed Kelp"){
+    RC_Data$Classcode[i] <- "CY"
+  }
+  if (RC_Data$Classcode[i] == "Torn Kelp"){
+    RC_Data$Classcode[i] <- "LT"
+  }
+  if (RC_Data$Classcode[i] == "Winged Kelp"){
+    RC_Data$Classcode[i] <- "AM"
+  }
+  if (RC_Data$Classcode[i] == "Wire Weed"){
+    RC_Data$Classcode[i] <- "SA"
+  }
+  if (RC_Data$Classcode[i] == "Woody Kelp"){
+    RC_Data$Classcode[i] <- "PT"
+  }
+  if (RC_Data$Classcode[i] == "Oar Kelp"){
+    RC_Data$Classcode[i] <- "LF"
+  }
+}
+
+#Filter out other kelp records 
+RC_Kelp <- RC_Data %>% dplyr::filter(Classcode != "No Blade Kelp" & Classcode != "Laminaria Spp" & Classcode != "Southern Sea Palm (<30)" & Classcode != "Southern Sea Palm (>30)" & Classcode != "Horn Weed")
+
+#Set up a column for occurrence
+RC_Kelp$Occurrence <- as.numeric(RC_Kelp$MeanDens60m > 0)
+
+#Set up a dummy column for depth and substrate 
+RC_Kelp$Depth <- 5
+RC_Kelp$Substrate_Cat <- "Unkown"
+
+#Select the desired columns and rename them
+RC_trim <- RC_Kelp %>% dplyr::select(Survey_Type, Site, Transect, Year, Depth, Substrate_Cat, Classcode, Occurrence, Latitude, Longitude)
+colnames(RC_trim) <- c("Survey_Type", "Site", "Transect", "Year", "Depth", "Substrate_Cat", "Species", "Occurrence", "Lat", "Long")
+#Write this data to a csv
+write.csv(RC_trim, "./Generated_Data/Kelp_Occurrence_Reef_Check.csv")
+#Read back in the reef check occurrence dataset
+RC_trim <- read.csv("./Generated_Data/Kelp_Occurrence_Reef_Check.csv") %>% dplyr::select(-X)
+
+#Filter for only presence data
+RC_Presence <- RC_trim %>% dplyr::filter(Occurrence == 1)
+#Write this data to a csv
+write.csv(RC_Presence, "./Generated_Data/Kelp_Presence_Reef_Check.csv")
+#Read back in the reef check presence dataset
+RC_Presence <- read.csv("./Generated_Data/Kelp_Presence_Reef_Check.csv") %>% dplyr::select(-X)
+
+#Create points for each record
+RC_Kelp_Points <- RC_Presence %>% sf::st_as_sf(coords = c("Long", "Lat")) %>% sf::st_set_crs("epsg:4326") %>% terra::vect() %>% terra::project(crs(WDNR_2019_points))
+#write to a shapefile
+terra::writeVector(RC_Kelp_Points, "./Occurrence_Lines/RC_Kelp_Points.shp", overwrite = TRUE)
+
+#read back in the data as a vector in terra
+RC_Kelp_Points <- terra::vect("./Occurrence_Lines/RC_Kelp_Points.shp")
+```
+
+# For each species create a dataset that has one record per cell of the study area grid being used
+
+## Create kelp occurrence lines for each record, extract intersected cells and associate kelp records with the closest cell to its depth.
+```{r}
+#Read in the Salish Sea mask
+SS_Mask <- terra::vect("./Salish_Sea_Mask/salish_sea_basin_boundary.shp") %>% terra::project("epsg:3005")
+#Load the bathymetry data being used for SDMs
+Bathymetry <- terra::rast("./Processed_Enviro_Data/DEM_Final.tif") %>% terra::mask(SS_Mask)
+#Load the data csv
+Kelp_Presence_Final <- read.csv("./Generated_Data/Kelp_Presence_BC_Final.csv")
+
+#The below was for looking at NT and NF co-occurence for Brian
+
+#NTNF <- Kelp_Presence_Final %>% group_by(Transect, Max_Depth) %>% pivot_wider(names_from = Species, values_from = Occurrence, values_fill = 0) %>% summarise_if(is.numeric, max, na.rm = TRUE) %>% ungroup() %>% filter(NT == 1 & NFAC == 1)
+
+#NT <- Kelp_Presence_Final %>% group_by(Transect, Max_Depth) %>% pivot_wider(names_from = Species, values_from = Occurrence, values_fill = 0) %>% summarise_if(is.numeric, max, na.rm = TRUE) %>% ungroup() %>% filter(NT == 1)
+
+#Loop through the kelp presence dataframe. Wherever there is an NA for end coords, put in the start coords
+#Also add a column for record number
+for (i in 1:length(Kelp_Presence_Final$Survey_Type)){
+  if (is.na(Kelp_Presence_Final$End_Lat[i])){
+    Kelp_Presence_Final$End_Lat[i] <- Kelp_Presence_Final$Start_Lat[i]
+  }
+  if (is.na(Kelp_Presence_Final$End_Long[i])){
+    Kelp_Presence_Final$End_Long[i] <- Kelp_Presence_Final$Start_Long[i]
+  }
+  Kelp_Presence_Final$RecordNum[i] <- i 
+}
+
+#Loop back through and ensure no end and start lat and long are the exact same
+for (i in 1:length(Kelp_Presence_Final$Survey_Type)){
+  if (Kelp_Presence_Final$Start_Lat[i] == Kelp_Presence_Final$End_Lat[i]){
+    Kelp_Presence_Final$End_Lat[i] <- Kelp_Presence_Final$End_Lat[i] + 0.000001
+  }
+  if (Kelp_Presence_Final$Start_Long[i] == Kelp_Presence_Final$End_Long[i]){
+    Kelp_Presence_Final$End_Long[i] <- Kelp_Presence_Final$End_Long[i] + 0.000001
+  }
+}
+
+#Create a dataframe of all the kelp start and end points in long form
+Start_Points <- Kelp_Presence_Final %>% dplyr::select(-X,-End_Lat, -End_Long)
+End_Points <- Kelp_Presence_Final %>% dplyr::select(-X,-Start_Lat, -Start_Long)
+names(Start_Points) <- c("Survey_Type", "Transect", "Lat", "Long", "Year", "Month", "Day", "Depth", "Species", "Occurrence", "RecordNum")
+names(End_Points) <- c("Survey_Type", "Transect", "Lat", "Long", "Year", "Month", "Day", "Depth", "Species", "Occurrence", "RecordNum")
+Kelp_df <- rbind(Start_Points, End_Points)
+Kelp_df <- Kelp_df %>% arrange(RecordNum)
+
+#Create an sf dataframe of points using lat/long data
+Kelp_Points <- Kelp_df %>% sf::st_as_sf(coords = c("Long", "Lat")) %>% sf::st_set_crs(4326)
+
+#Cast this into linestrings grouped by record number
+Kelp_Transects <- Kelp_Points %>% group_by(Survey_Type, Transect, Year, Month, Day, Depth, Species, RecordNum) %>% summarize(o = sum(Occurrence))%>% st_cast("LINESTRING")
+
+#re-sort Kelp transects by recordnum
+Kelp_Transects <- Kelp_Transects %>% arrange(RecordNum)
+#write the occurrence lines to a shapefile
+sf::st_write(Kelp_Transects, "./Occurrence_Lines/Kelp_Occurrence_Transects.shp", append = FALSE)
+
+#Import the occurrence lines as a SpatVector
+Kelp_Transects <- terra::vect("./Occurrence_Lines/Kelp_Occurrence_Transects.shp") %>% 
+terra::project(crs(Bathymetry))#Reproject the Lines to the crs of the bathymetry 
+
+#Extract the cell numbers for all intersected cells in the bathymetry layer
+Extract_cells <- as.data.frame(terra::cells(x = Bathymetry, y = Kelp_Transects, touches = TRUE))
+#Initialize Columns in the Kelp Transect Data that will be used in the following loop
+Kelp_Transects <- sf::st_as_sf(Kelp_Transects)
+Kelp_Transects$CellNum <- 0 
+Kelp_Transects$CellDepth <- 1000
+
+#Extract the cell numbers for all of the intersected cells in the bathymetry layer for the WDNR and RC data
+Extract_WDNR_Cells <- as.data.frame(terra::cells(x = Bathymetry, y = WDNR_Kelp_Points, touches = TRUE))
+WDNR_Kelp_Points$CellNum <- Extract_WDNR_Cells$cell
+Extract_RC_Cells <- as.data.frame(terra::cells(x = Bathymetry, y = RC_Kelp_Points, touches = TRUE))
+RC_Kelp_Points$CellNum <- Extract_RC_Cells$cell
+
+#Loop through all records and compare to each cell depth they intersect to select a best cell to represent each presence point
+for (i in 1:length(Kelp_Transects$Srvy_Ty)){
+  Records <- Extract_cells %>% filter(ID == i)
+  actual_depth <- as.numeric(Kelp_Transects$Depth[i])
+  for (j in 1:length(Records$ID)){
+    cell_depth <- as.numeric(-Bathymetry$SS_Bathymetry[Records[j,2]])
+    if (!is.na(cell_depth)){
+      if (j == 1){
+        Kelp_Transects$CellNum[i] <- Records[j,2]
+        Kelp_Transects$CellDepth[i] <- cell_depth
+      }
+      if (abs(actual_depth-cell_depth)<abs(actual_depth-as.numeric(Kelp_Transects$CellDepth[i]))){
+        Kelp_Transects$CellNum[i] <- Records[j,2]
+        Kelp_Transects$CellDepth[i] <- cell_depth
+      }
+    }
+  }
+}
+
+#Filter out the occurrences that have zeros in the CellNum column still as this means they aren't within any cells
+Kelp_Transects_Filtered <- sf::st_as_sf(Kelp_Transects) %>% filter(CellNum != 0)
+Kelp_Transects_Filtered_Vect <- terra::vect(Kelp_Transects_Filtered)
+terra::writeVector(Kelp_Transects_Filtered_Vect, "./Kelp_Presence/Kelp_Transects_Filtered_Vect.shp", overwrite = TRUE)
+```
+
+## Create a function that creates a raster layer of presence for each kelp species and then turns this into presence points representing the centriod of each cell.
+```{r}
+Point_Creator <- function(All_Transects, All_Points, Species_Code, DEM){
+  
+  #Filter out all transects for the species of interest
+  Transects <- All_Transects %>% dplyr::filter(Species == Species_Code)
+  Points <- All_Points %>% dplyr::filter(Species == Species_Code)
+  #Create a new raster filled with zeros using bathymetry
+  Kelp_Raster <- DEM*0
+  #Set values in the raster equal to 1 where the species of interest occurred based on unique cell numbers
+  Kelp_Raster[unique(Transects$CellNum)] <- 1
+  Kelp_Raster[unique(Points$CellNum)] <- 1
+  #Create a dataset of points for these kelp occurrences represented as the centroid of each raster cell where a presence         occurred
+  Kelp_Points <- terra::as.points(x = Kelp_Raster, values = TRUE, na.rm = TRUE)
+  Kelp_df <- sf::st_as_sf(Kelp_Points) %>% filter(SS_Bathymetry == 1)
+  Kelp_Presence_Points <- terra::vect(Kelp_df)
+  #Export the new raster and vector of presence locations
+  Kelp_Return <- list(Kelp_Raster, Kelp_Presence_Points)
+  return(Kelp_Return)
+}
+```
+
+## Evaluate what species we have enough presence records for and create datasets for each of them
+```{r}
+SS_Mask <- terra::vect("./Salish_Sea_Mask/salish_sea_basin_boundary.shp") %>% terra::project("epsg:3005")
+#read back in the data as a vector in terra
+WDNR_Kelp_Points <- terra::vect("./Occurrence_Lines/WDNR_Kelp_Points.shp")
+#read back in the data as a vector in terra
+RC_Kelp_Points <- terra::vect("./Occurrence_Lines/RC_Kelp_Points.shp")
+Kelp_Transects_Filtered_Vect <- terra::vect("./Kelp_Presence/Kelp_Transects_Filtered_Vect.shp") %>% terra::mask(SS_Mask)
+Kelp_Transects_Filtered <- sf::st_as_sf(Kelp_Transects_Filtered_Vect)
+Presence_Summary <- Kelp_Transects_Filtered %>% group_by(Species) %>% summarise(Presence_Count = length(unique(CellNum))) %>% sf::st_drop_geometry()
+WDNR_summary <- sf::st_as_sf(WDNR_Kelp_Points) %>% group_by(Species) %>% summarise(Presence_Count = n()) %>% sf::st_drop_geometry()
+RC_summary <- RC_Kelp_Points %>% terra::mask(SS_Mask) %>% sf::st_as_sf() %>% group_by(Species) %>% summarise(Presence_Count = n()) %>% sf::st_drop_geometry()
+
+Final_Summary <- merge(RC_summary, merge(Presence_Summary, WDNR_summary, by = "Species", all.x = TRUE, all.y = TRUE), by = "Species", all.x = TRUE, all.y = TRUE)
+Final_Summary$Overall_Count <- 0
+for (i in 1:nrow(Final_Summary)){
+  Final_Summary$Overall_Count[i] <- sum(Final_Summary$Presence_Count.x[i], Final_Summary$Presence_Count.y[i], Final_Summary$Presence_Count[i], na.rm = TRUE)
+}
+```
+
+# Write a function to generate plots of the final species presence datasets in geographic space
+```{r}
+#First import the Shapefile for the Salish Sea Ecoregion
+Southcoast_UTM <- vect("./Coastline/GSHHS_f_L1.shp") %>% terra::project("epsg:3005")
+#Import the BC buffer and crop the BC shapefile to it (replace with Salish Sea buffer)
+SS_Mask <- terra::vect("./Salish_Sea_Mask/salish_sea_basin_boundary.shp") %>% terra::project("epsg:3005")
+Land <- Southcoast_UTM %>% terra::mask(SS_Mask)
+#Load the bathymetry data being used for SDMs
+Bathymetry <- terra::rast("./Processed_Enviro_Data/DEM_Final.tif") %>% terra::mask(SS_Mask)
+
+#Write a function to plot the occurrence data geographically
+Pres_Map <- function(BC, Kelp_Points){
+  
+  #Separate kelp points into presence and absence so I can overlay them on top of one another in the order I want on the plot
+  Kelp_df <- st_as_sf(Kelp_Points) %>% dplyr::mutate(x = sf::st_coordinates(.)[,1], y = sf::st_coordinates(.)[,2]) %>% st_drop_geometry()
+
+  #Create the map
+  Map_Plot <- ggplot(st_as_sf(BC)) + geom_sf() + geom_point(data = Kelp_df, aes(x=x, y=y), color = "#55C667FF") + coord_sf(crs = st_crs(3005)) + xlim(c(1000000, 1300000)) + ylim(c(220000, 665000)) + annotation_scale(location = "bl", width_hint = 0.5) + annotation_north_arrow(location = "bl", which_north = "true", pad_x = unit(0.01, "in"), pad_y = unit(0.25, "in"), style = north_arrow_fancy_orienteering) + theme_cowplot() + theme(legend.position = c(0.4,0.9), legend.title=element_text(size=11), legend.text = element_text(size=10), legend.text.align = 0, legend.title.align = 0, axis.title = element_blank(), axis.text = element_text(size =10)) + theme(panel.background = element_rect(fill = "#878c8c"))
+  
+  return(Map_Plot)
+}
+```
+
+## Run the above functions for each of the species
+```{r}
+Kelp_Transects_Filtered <- terra::vect("./Kelp_Presence/Kelp_Transects_Filtered_Vect.shp") %>% terra::mask(SS_Mask) %>% st_as_sf()
+Kelp_Points <- rbind(sf::st_as_sf(WDNR_Kelp_Points%>% terra::mask(SS_Mask)), sf::st_as_sf(RC_Kelp_Points%>% terra::mask(SS_Mask)))
+
+#Nereocystis luetkeana
+NT_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "NT", Bathymetry)
+NT_Presence_Points <- NT_Output[[2]]
+NT_Raster <- NT_Output[[1]]
+terra::writeVector(NT_Presence_Points, "./Kelp_Presence/NT_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(NT_Raster, "./Kelp_Presence/NT_Presence_Raster.tif", overwrite = TRUE)
+
+NT_Presence_Points <- terra::vect("./Kelp_Presence/NT_Presence_Points.shp")
+NT_Pres_Map <- Pres_Map(Land, NT_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/NT_Pres_Map.jpeg", NT_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Saccharina latissima/Hedophyllum nigripes
+SLHN_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "SLHN", Bathymetry)
+SLHN_Presence_Points <- SLHN_Output[[2]]
+SLHN_Raster <- SLHN_Output[[1]]
+terra::writeVector(SLHN_Presence_Points, "./Kelp_Presence/SLHN_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(SLHN_Raster, "./Kelp_Presence/SLHN_Presence_Raster.tif", overwrite = TRUE)
+
+SLHN_Presence_Points <- terra::vect("./Kelp_Presence/SLHN_Presence_Points.shp")
+SLHN_Pres_Map <- Pres_Map(Land, SLHN_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/SLHN_Pres_Map.jpeg", SLHN_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Neoagarum fimbriatum/Agarum clathratum
+NFAC_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "NFAC", Bathymetry)
+NFAC_Presence_Points <- NFAC_Output[[2]]
+NFAC_Raster <- NFAC_Output[[1]]
+terra::writeVector(NFAC_Presence_Points, "./Kelp_Presence/NFAC_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(NFAC_Raster, "./Kelp_Presence/NFAC_Presence_Raster.tif", overwrite = TRUE)
+
+NFAC_Presence_Points <- terra::vect("./Kelp_Presence/NFAC_Presence_Points.shp")
+NFAC_Pres_Map <- Pres_Map(Land, NFAC_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/NFAC_Pres_Map.jpeg", NFAC_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Costaria costata
+CO_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "CO", Bathymetry)
+CO_Presence_Points <- CO_Output[[2]]
+CO_Raster <- CO_Output[[1]]
+terra::writeVector(CO_Presence_Points, "./Kelp_Presence/CO_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(CO_Raster, "./Kelp_Presence/CO_Presence_Raster.tif", overwrite = TRUE)
+
+CO_Presence_Points <- terra::vect("./Kelp_Presence/CO_Presence_Points.shp")
+CO_Pres_Map <- Pres_Map(Land, CO_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/CO_Pres_Map.jpeg", CO_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Laminaria setchellii
+LT_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "LT", Bathymetry)
+LT_Presence_Points <- LT_Output[[2]]
+LT_Raster <- LT_Output[[1]]
+terra::writeVector(LT_Presence_Points, "./Kelp_Presence/LT_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(LT_Raster, "./Kelp_Presence/LT_Presence_Raster.tif", overwrite = TRUE)
+
+LT_Presence_Points <- terra::vect("./Kelp_Presence/LT_Presence_Points.shp")
+LT_Pres_Map <- Pres_Map(Land, LT_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/LT_Pres_Map.jpeg", LT_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Pterygophora californica
+PT_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "PT", Bathymetry)
+PT_Presence_Points <- PT_Output[[2]]
+PT_Raster <- PT_Output[[1]]
+terra::writeVector(PT_Presence_Points, "./Kelp_Presence/PT_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(PT_Raster, "./Kelp_Presence/PT_Presence_Raster.tif", overwrite = TRUE)
+
+PT_Presence_Points <- terra::vect("./Kelp_Presence/PT_Presence_Points.shp")
+PT_Pres_Map <- Pres_Map(Land, PT_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/PT_Pres_Map.jpeg", PT_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Alaria marginata
+AM_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "AM", Bathymetry)
+AM_Presence_Points <- AM_Output[[2]]
+AM_Raster <- AM_Output[[1]]
+terra::writeVector(AM_Presence_Points, "./Kelp_Presence/AM_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(AM_Raster, "./Kelp_Presence/AM_Presence_Raster.tif", overwrite = TRUE)
+
+AM_Presence_Points <- terra::vect("./Kelp_Presence/AM_Presence_Points.shp")
+AM_Pres_Map <- Pres_Map(Land, AM_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/AM_Pres_Map.jpeg", AM_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Pleurophycus gardneri
+PL_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "PL", Bathymetry)
+PL_Presence_Points <- PL_Output[[2]]
+PL_Raster <- PL_Output[[1]]
+terra::writeVector(PL_Presence_Points, "./Kelp_Presence/PL_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(PL_Raster, "./Kelp_Presence/PL_Presence_Raster.tif", overwrite = TRUE)
+
+PL_Presence_Points <- terra::vect("./Kelp_Presence/PL_Presence_Points.shp")
+PL_Pres_Map <- Pres_Map(Land, PL_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/PL_Pres_Map.jpeg", PL_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Ligulate Desmarestia
+DL_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "DL", Bathymetry)
+DL_Presence_Points <- DL_Output[[2]]
+DL_Raster <- DL_Output[[1]]
+terra::writeVector(DL_Presence_Points, "./Kelp_Presence/DL_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(DL_Raster, "./Kelp_Presence/DL_Presence_Raster.tif", overwrite = TRUE)
+
+DL_Presence_Points <- terra::vect("./Kelp_Presence/DL_Presence_Points.shp")
+DL_Pres_Map <- Pres_Map(Land, DL_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/DL_Pres_Map.jpeg", DL_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Sargassum muticum
+SA_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "SA", Bathymetry)
+SA_Presence_Points <- SA_Output[[2]]
+SA_Raster <- SA_Output[[1]]
+terra::writeVector(SA_Presence_Points, "./Kelp_Presence/SA_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(SA_Raster, "./Kelp_Presence/SA_Presence_Raster.tif", overwrite = TRUE)
+
+SA_Presence_Points <- terra::vect("./Kelp_Presence/SA_Presence_Points.shp")
+SA_Pres_Map <- Pres_Map(Land, SA_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/SA_Pres_Map.jpeg", SA_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Zostera spp.
+ZO_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "ZO", Bathymetry)
+ZO_Presence_Points <- ZO_Output[[2]]
+ZO_Raster <- ZO_Output[[1]]
+terra::writeVector(ZO_Presence_Points, "./Kelp_Presence/ZO_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(ZO_Raster, "./Kelp_Presence/ZO_Presence_Raster.tif", overwrite = TRUE)
+
+ZO_Presence_Points <- terra::vect("./Kelp_Presence/ZO_Presence_Points.shp")
+ZO_Pres_Map <- Pres_Map(Land, ZO_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/ZO_Pres_Map.jpeg", ZO_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Cymathaere triplicata
+CY_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "CY", Bathymetry)
+CY_Presence_Points <- CY_Output[[2]]
+CY_Raster <- CY_Output[[1]]
+terra::writeVector(CY_Presence_Points, "./Kelp_Presence/CY_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(CY_Raster, "./Kelp_Presence/CY_Presence_Raster.tif", overwrite = TRUE)
+
+CY_Presence_Points <- terra::vect("./Kelp_Presence/CY_Presence_Points.shp")
+CY_Pres_Map <- Pres_Map(Land, CY_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/CY_Pres_Map.jpeg", CY_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Dictyoneurum californicum
+DN_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "DN", Bathymetry)
+DN_Presence_Points <- DN_Output[[2]]
+DN_Raster <- DN_Output[[1]]
+terra::writeVector(DN_Presence_Points, "./Kelp_Presence/DN_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(DN_Raster, "./Kelp_Presence/DN_Presence_Raster.tif", overwrite = TRUE)
+
+DN_Presence_Points <- terra::vect("./Kelp_Presence/DN_Presence_Points.shp")
+DN_Pres_Map <- Pres_Map(Land, DN_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/DN_Pres_Map.jpeg", DN_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Egregia menzesii
+EG_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "EG", Bathymetry)
+EG_Presence_Points <- EG_Output[[2]]
+EG_Raster <- EG_Output[[1]]
+terra::writeVector(EG_Presence_Points, "./Kelp_Presence/EG_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(EG_Raster, "./Kelp_Presence/EG_Presence_Raster.tif", overwrite = TRUE)
+
+EG_Presence_Points <- terra::vect("./Kelp_Presence/EG_Presence_Points.shp")
+EG_Pres_Map <- Pres_Map(Land, EG_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/EG_Pres_Map.jpeg", EG_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Eisenia arborea
+EI_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "EI", Bathymetry)
+EI_Presence_Points <- EI_Output[[2]]
+EI_Raster <- EI_Output[[1]]
+terra::writeVector(EI_Presence_Points, "./Kelp_Presence/EI_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(EI_Raster, "./Kelp_Presence/EI_Presence_Raster.tif", overwrite = TRUE)
+
+EI_Presence_Points <- terra::vect("./Kelp_Presence/EI_Presence_Points.shp")
+EI_Pres_Map <- Pres_Map(Land, EI_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/EI_Pres_Map.jpeg", EI_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Hedophyllum sessile
+HE_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "HE", Bathymetry)
+HE_Presence_Points <- HE_Output[[2]]
+HE_Raster <- HE_Output[[1]]
+terra::writeVector(HE_Presence_Points, "./Kelp_Presence/HE_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(HE_Raster, "./Kelp_Presence/HE_Presence_Raster.tif", overwrite = TRUE)
+
+HE_Presence_Points <- terra::vect("./Kelp_Presence/HE_Presence_Points.shp")
+HE_Pres_Map <- Pres_Map(Land, HE_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/HE_Pres_Map.jpeg", HE_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Laminaria farlowii
+LF_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "LF", Bathymetry)
+LF_Presence_Points <- LF_Output[[2]]
+LF_Raster <- LF_Output[[1]]
+terra::writeVector(LF_Presence_Points, "./Kelp_Presence/LF_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(LF_Raster, "./Kelp_Presence/LF_Presence_Raster.tif", overwrite = TRUE)
+
+LF_Presence_Points <- terra::vect("./Kelp_Presence/LF_Presence_Points.shp")
+LF_Pres_Map <- Pres_Map(Land, LF_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/LF_Pres_Map.jpeg", LF_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Lessoniopsis litoralis 
+LO_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "LO", Bathymetry)
+LO_Presence_Points <- LO_Output[[2]]
+LO_Raster <- LO_Output[[1]]
+terra::writeVector(LO_Presence_Points, "./Kelp_Presence/LO_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(LO_Raster, "./Kelp_Presence/LO_Presence_Raster.tif", overwrite = TRUE)
+
+LO_Presence_Points <- terra::vect("./Kelp_Presence/LO_Presence_Points.shp")
+LO_Pres_Map <- Pres_Map(Land, LO_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/LO_Pres_Map.jpeg", LO_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Macrocystis pyrifera
+MA_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "MA", Bathymetry)
+MA_Presence_Points <- MA_Output[[2]]
+MA_Raster <- MA_Output[[1]]
+terra::writeVector(MA_Presence_Points, "./Kelp_Presence/MA_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(MA_Raster, "./Kelp_Presence/MA_Presence_Raster.tif", overwrite = TRUE)
+
+MA_Presence_Points <- terra::vect("./Kelp_Presence/MA_Presence_Points.shp")
+MA_Pres_Map <- Pres_Map(Land, MA_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/MA_Pres_Map.jpeg", MA_Pres_Map, units = "mm", width = 85, height = 110)
+
+#Phyllospadix spp.
+PH_Output <- Point_Creator(Kelp_Transects_Filtered, Kelp_Points, "PH", Bathymetry)
+PH_Presence_Points <- PH_Output[[2]]
+PH_Raster <- PH_Output[[1]]
+terra::writeVector(PH_Presence_Points, "./Kelp_Presence/PH_Presence_Points.shp", overwrite = TRUE)
+terra::writeRaster(PH_Raster, "./Kelp_Presence/PH_Presence_Raster.tif", overwrite = TRUE)
+
+PH_Presence_Points <- terra::vect("./Kelp_Presence/PH_Presence_Points.shp")
+PH_Pres_Map <- Pres_Map(Land, PH_Presence_Points %>% terra::mask(SS_Mask))
+ggsave("./Plots/Maps/Species_Presence_Maps/PH_Pres_Map.jpeg", PH_Pres_Map, units = "mm", width = 85, height = 110)
+```
+

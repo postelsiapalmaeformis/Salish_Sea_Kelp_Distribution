@@ -1,0 +1,1080 @@
+---
+title: "SS_AM_Markdown"
+author: "Matt Csordas"
+date: "2026-11-11"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+This Rmarkdown file runs through the species distribution modeling process for Alaria marginata
+
+AM = Alaria marginata
+
+#Load all of the required packages
+```{r}
+library(tidyverse)
+library(ggplot2)
+library(cowplot)
+library(sf)
+library(terra)
+library(stringr)
+library(foreign)
+library(rpart)
+library(pROC)
+library(corrplot)
+library(usdm)
+library(blockCV)
+library(gbm)
+library(dismo)
+library(tidyterra)
+library(ggspatial)
+library(MuMIn)
+library(car)
+library(mop)
+library(relaimpo)
+library(foreach)
+library(doParallel)
+library(CAST)
+library(mboost)
+library(caret)
+library(ggExtra)
+library(ggtext)
+library(scales)
+library(patchwork)
+```
+
+# Load all of the initially required datasets
+```{r}
+#Environmental data layers for present-day conditions
+Enviro_Layers <- terra::rast("./Processed_Enviro_Data/Enviro_Layers.tif") %>% dplyr::select(-tsmean, -nsmean, -csmax, -sbmean, -tbmean, -depth)
+#Create a list of names for all of the environmental variables #CODEEDIT
+EnviroNames <- c("Tsmax (\u00B0C)", "Tbmax (\u00B0C)", "Tsmin (\u00B0C)", "Tbmin (\u00B0C)", "Ssmean (PSS)", "Ssmin (PSS)", "Sbmin (PSS)", "Nbmean (mol/m^3)", "Nsmin (mol/m^3)", "Nbmin (mol/m^3)", "Cbmax (m/s)", "Swdown (W/m^2)", "Exposure", "Rock", "D2rock (m)", "Slope (deg)", "Aspect (deg)")
+#Create a dataframe of all environmental conditions
+Enviro_df <- terra::as.data.frame(Enviro_Layers) %>% na.omit()
+
+#Import the survey buffers
+Survey_Buffer <- terra::vect("./Survey_Locations/Survey_Buffers.shp")
+#Create a dataframe of environmental conditions that fall within the survey buffers
+Enviro_df_mask <- terra::as.data.frame(terra::mask(Enviro_Layers, Survey_Buffer), xy=TRUE) %>% na.omit()
+
+#Read in the Salish Sea mask
+SS_Mask <- terra::vect("./Salish_Sea_Mask/SS_Mask.shp") %>% terra::project(crs(Enviro_Layers))
+#Read in a raster of the BC  coast
+BC_Coast <- terra::vect("./Coastline/GSHHS_f_L1.shp") %>% terra::project(crs(Enviro_Layers)) %>% terra::mask(SS_Mask)
+#Convert to a raster
+BC_Rast <- terra::rasterize(BC_Coast, Enviro_Layers)
+
+#Read in the AM Presence Points and Presence Raster
+AM_Presence_Points <- terra::vect("./Kelp_Presence/AM_Presence_Points.shp")
+AM_Raster <- terra::rast("./Kelp_Presence/AM_Presence_Raster.tif")
+
+#Set the number of folds that will be used for model CV
+k <- 5 #CODEEDIT
+#Set up a number of PA datasets to be used
+PA_num <- 10
+#Set up a list of seeds use for each model run using a different pseudo-absence dataset
+Seed_nums <- c(42144, 435632, 1394, 97, 637, 83235, 8367, 28746, 9854, 63022) #CODEEDIT - 10 different datasets/models
+gc()
+```
+
+# Create function to wrap and unwrap lists of terra data
+```{r}
+Wrapper <- function(Datalist){
+  #Figure out the length of the list being passed
+  listlen <-length(Datalist)
+  #Set up a list to hold this
+  Wraplist <- list()
+  #Loop through the old list and wrap everything
+  for (i in 1:listlen){
+    Wraplist[[i]] <- terra::wrap(Datalist[[i]])
+  }
+  return(Wraplist)
+}
+#Write a function to unwrap a list of terra objects
+Unwrapper <- function(Datalist){
+  #Figure out the length of the list being passed
+  listlen <-length(Datalist)
+  #Set up a list to hold this
+  Wraplist <- list()
+  #Loop through the old list and wrap everything
+  for (i in 1:listlen){
+    Wraplist[[i]] <- terra::unwrap(Datalist[[i]])
+  }
+  return(Wraplist)
+}
+
+#Other basic functions
+#Function to find the maximum of a column in a dataframe
+colMax <- function(data) sapply(data, max, na.rm = TRUE)
+#Function to find the minimum of a column in a dataframe
+colMin <- function(data) sapply(data, min, na.rm = TRUE)
+#Function to find the maximum of a row in a dataframe
+rowMax <- function(data) as.data.frame(sapply(as.data.frame(t(data)), max, na.rm = TRUE))
+#Function to find the minimum of a row in a dataframe
+rowMin <- function(data) as.data.frame(sapply(as.data.frame(t(data)), min, na.rm = TRUE))
+```
+
+# Create lists for anything that will be passed to for each loops
+```{r}
+Enviro_Layer_List <- Wrapper(rep(list(Enviro_Layers), times = PA_num))
+Enviro_df_List <- rep(list(Enviro_df), times = PA_num)
+Enviro_df_mask_List <- rep(list(Enviro_df_mask), times = PA_num)
+BC_Coast_List <- Wrapper(rep(list(BC_Coast), times = PA_num))
+AM_Presence_Point_List <- Wrapper(rep(list(AM_Presence_Points), times = PA_num))
+AM_Presence_Raster_List <- Wrapper(rep(list(AM_Raster), times = PA_num))
+k_list <- rep(list(k), times = PA_num)
+gc()
+```
+
+# Set up the cluster using half PA_num cores
+```{r}
+my.cluster <- parallel::makeCluster(
+  (PA_num/2),
+  type = "PSOCK"
+)
+
+#Check the cluster definition
+print(my.cluster)
+
+#Register the cluster to be used by %dopar%
+doParallel::registerDoParallel(cl = my.cluster)
+#Check if it is registered
+foreach::getDoParRegistered()
+
+#how many workers are available?
+foreach::getDoParWorkers()
+```
+
+# Generate all of the presence/pseudo-absence datasets that will be used for fitting models
+```{r}
+#Create all PA datasets in parallel
+AM_PA_Points <- foreach::foreach(AM_Raster = AM_Presence_Raster_List,
+                        AM_Presence_Points = AM_Presence_Point_List,
+                        Enviro_df_mask = Enviro_df_mask_List,
+                        PA_num = Seed_nums,
+                        .packages = c("tidyverse", "terra")) %dopar% {
+                          #Load all of the required scripts containing functions to do this
+                          source("Pseudo-absence_Creator.R")
+                          #Set seed
+                          set.seed(PA_num)
+                          #Unwrap terra data
+                          AM_Raster <- terra::unwrap(AM_Raster)
+                          AM_Presence_Points <- terra::unwrap(AM_Presence_Points)
+                          #Create pseudo-absences
+                          PA <- PA_Creation(AM_Raster, AM_Presence_Points, Enviro_df_mask,
+                                            length(AM_Presence_Points), PA_num)
+                          gc()
+                          return(wrap(PA))
+                        }
+#Create an unwrapped version
+AM_PA_Points_u <- Unwrapper(AM_PA_Points)
+gc()
+
+#Create plots of all the PA datasets
+AM_PA_Plots <- foreach::foreach(AM_PA = AM_PA_Points,
+                                BC = BC_Coast_List,
+                                .packages = c("tidyverse", "terra", "sf", "ggspatial", "cowplot", 
+                                              "tidyterra")) %dopar% {
+                                  #Load all of the required scripts containing functions to do this
+                                  source("PA_Map_Creator.R")
+                                  #Unwrap the terra data
+                                  AM_PA <- unwrap(AM_PA)
+                                  BC <- unwrap(BC)
+                                  #Create the plot
+                                  PA_Map <- Geog_Plot(BC, AM_PA)
+                                  gc()
+                                  return(PA_Map)
+                                              }
+#Create a multiplot of all the PA plots 
+AM_PA_Multiplot <- plot_grid(AM_PA_Plots[[1]] + theme(legend.position = c(0.4,0.9)), AM_PA_Plots[[2]], AM_PA_Plots[[3]], AM_PA_Plots[[4]], AM_PA_Plots[[5]], AM_PA_Plots[[6]], AM_PA_Plots[[7]], AM_PA_Plots[[8]], AM_PA_Plots[[9]], AM_PA_Plots[[10]], nrow = round(PA_num/5))
+ggsave2(filename = "./Plots/PA_Geog_Plots/AM_PA_Geog_Plot.jpeg", plot = AM_PA_Multiplot, scale = 1, height = 210, width = 425, units = "mm")
+```
+
+# Associate all of PA points with Environmental conditions and divide into spatial CV folds
+```{r}
+#Associate each PA dataset with environmental predictors and divide into spatial folds
+AM_Folds <- foreach::foreach(AM_PA_w = AM_PA_Points,
+                        Enviro_Layers_w = Enviro_Layer_List,
+                        k = k_list,
+                        Seed = Seed_nums,
+                        .packages = c("tidyverse", "terra", "sf", "blockCV")) %dopar% {
+                          gc()
+                          #Load any required functions 
+                          source("CV_Functions.R")
+                          #Set seed
+                          set.seed(Seed)
+                          #Unwrap all of the terra layers
+                          Enviro_Layers <- unwrap(Enviro_Layers_w)
+                          AM_PA <- unwrap(AM_PA_w)
+                          #Associate each presence and pseudo-absence point with environmental predictors 
+                          AM_Enviro <- terra::extract(x = Enviro_Layers, y = AM_PA, method = "simple", 
+                                                      bind = TRUE) %>% terra::na.omit("")
+                          #Transform this vector into an sf object
+                          AM_Enviro_sf <- sf::st_as_sf(AM_Enviro, coords = c("x", "y"), crs = 3005)
+                          #Spatially block data using the determined optimal block size
+                          AM_Blocks <- blockCV::cv_spatial(AM_Enviro_sf, column = "Occurrence", hexagon = FALSE,
+                                                           k = k + 1, size = 37000, selection = "random",
+                                                           iteration = 200) #CODEEDIT size of blocks
+                          #Add the fold IDs to the dataset
+                          AM_Enviro$fold <- AM_Blocks$folds_ids
+                          AM_Enviro_sf$fold <- AM_Blocks$folds_ids
+                          #Redistribute presence points between folds to balance prevalence if needed
+                          AM_Redistribute <- CV_redistribute(AM_Enviro_sf, k+1, 
+                                                             round(nrow(AM_Enviro_sf %>% 
+                                                             dplyr::filter(Occurrence == 1))/(k+1)*1.2))
+                          #Re-vectorize this dataset
+                          AM_Data <- terra::vect(AM_Redistribute)
+                          gc()
+                          #Return the spatial points with environmental predictors and folds associated
+                          return(wrap(AM_Data))
+                        }
+gc()
+
+#Transform the vector dataset into dataframes
+AM_Folds_df <- foreach::foreach(Fold_Dataset = AM_Folds,
+                        .packages = c("tidyverse", "terra", "sf")) %dopar% {
+                          #unwrap the terra object
+                          Kelp_Data <- terra::unwrap(Fold_Dataset)
+                          #turn it into a dataframe
+                          Kelp_df <- terra::as.data.frame(Kelp_Data)
+                          gc()
+                          #Return the dataframe
+                          return(Kelp_df)
+                        }
+gc()
+#Check if the fold strucutre is suited to evaluate a model's ability to predict to the entire study area using the CAST package
+AM_CAST <- foreach::foreach(Fold_data = AM_Folds,
+                        Enviro_Layers_w = Enviro_Layer_List,
+                        Seed = Seed_nums,
+                        .packages = c("tidyverse", "terra", "sf", "CAST")) %dopar% {
+                          #set seed
+                          set.seed(Seed)
+                          #Unwrap the terra data
+                          Fold_data_u <- terra::unwrap(Fold_data)
+                          Enviro_Layers <- terra::unwrap(Enviro_Layers_w)
+                          #Transform the vector into an sf object
+                          Fold_sf <- sf::st_as_sf(Fold_data_u)
+                          Fold_sf$fold <- as.numeric(Fold_sf$fold)
+                          #Determine the distance in feature space between folds, points within folds, and the
+                          #entire environmental space
+                          #Select 2000 random points within the environmental raster
+                          Enviro_Points <- sf::st_as_sf(terra::spatSample(x = Enviro_Layers,
+                                            method = "random",
+                                            size = 2000,
+                                            na.rm = TRUE, 
+                                            as.points = TRUE,
+                                            exhaustive = TRUE))
+                          #Compute the distance in feature space
+                          CAST_output <- CAST::geodist(x = Fold_sf,
+                                                       modeldomain = Enviro_Layers,
+                                                       dist_space = "feature", 
+                                                       CVtest = Fold_sf$fold,
+                                                       preddata = Enviro_Points)
+                          gc()
+                          #Plot the output of the geodist function
+                          CAST_Plot <- ggplot() + 
+                            geom_density(data = CAST_output, aes(x = dist, fill = what), alpha = 0.4) +
+                            theme_classic() + 
+                            scale_fill_manual(values = c("#404788FF", "#238A8DFF", "#FDE725FF"), 
+                                              name = "Compared features") + 
+                            ylab("Density") + 
+                            xlab("Distance in feature space") + 
+                            guides(x.sec = "axis", y.sec = "axis") + 
+                            theme(axis.line.y.left = element_line(size = 0.75, color = "black"), 
+                                  axis.line.y.right = element_line(size = 0.75, color = "black"), 
+                                  axis.line.x.top = element_line(size = 0.75, color = "black"), 
+                                  axis.line.x.bottom = element_line(size = 0.75, color = "black"),
+                                  axis.ticks.x.top = element_blank(), 
+                                  axis.ticks.y.right = element_blank(), 
+                                  axis.text.x.top = element_blank(), 
+                                  axis.text.y.right = element_blank(),
+                                  legend.position = c(0.7,0.6))
+                          gc()
+                          #Return the CAST plot 
+                          return(CAST_Plot)
+                        }
+
+#Create a multiplot of all the CAST plots
+AM_CAST_plot <- plot_grid(AM_CAST[[1]], AM_CAST[[2]], AM_CAST[[3]], AM_CAST[[4]], AM_CAST[[5]], AM_CAST[[6]], AM_CAST[[7]], AM_CAST[[8]], AM_CAST[[9]], AM_CAST[[10]], nrow = 5) #CODEEDIT
+
+
+ggsave2(filename = "./Plots/CAST_Plots/AM_CAST_Plot.jpeg", plot = AM_CAST_plot, scale = 1, height = 250, width = 175, units = "mm")
+gc()
+```
+
+# Save the spatially blocked datasets and points
+```{r}
+#Save the dataframes
+for (i in 1:PA_num){
+  write.csv(AM_Folds_df[[i]], paste0("./Generated_Data/PA_datasets/AM/AM_Blocks_", i, ".csv")) 
+}
+
+#Save the points
+for (i in 1:PA_num){
+  terra::writeVector(unwrap(AM_Folds[[i]]), paste0("./Generated_Data/PA_datasets/AM/AM_Points_", i, ".shp"), 
+                     overwrite = TRUE)
+}
+gc()
+```
+
+# Shut down and restart the cluster to free some memory
+```{r}
+parallel::stopCluster(my.cluster)
+
+gc()
+
+my.cluster <- parallel::makeCluster(
+  (PA_num/2),
+  type = "PSOCK"
+)
+
+#Check the cluster definition
+print(my.cluster)
+
+#Register the cluster to be used by %dopar%
+doParallel::registerDoParallel(cl = my.cluster)
+#Check if it is registered
+foreach::getDoParRegistered()
+
+#how many workers are available?
+foreach::getDoParWorkers()
+
+gc()
+```
+
+# Read back in the spatially blocked datasets 
+```{r}
+AM_Folds_df <- list()
+for (i in 1:PA_num){
+  AM_Folds_df[[i]] <- read.csv(paste0("./Generated_Data/PA_datasets/AM/AM_Blocks_", i, ".csv")) %>% dplyr::select(-X)
+}
+
+AM_Folds <- list()
+for (i in 1:PA_num){
+  AM_Folds[[i]] <- terra::wrap(terra::vect(paste0("./Generated_Data/PA_datasets/AM/AM_Points_", i, ".shp")))
+}
+```
+
+# Plot predictor distributions for the environmental rasters, presence-pseudoabsence data and presence-only data
+```{r}
+#Create a dataframe including all PA_num datasets
+AM_Folds_df_All <- AM_Folds_df[[1]]
+for (i in 2:PA_num){
+  AM_Folds_df_All <- rbind(AM_Folds_df_All, AM_Folds_df[[i]])
+}
+#Pivot the dataframe longer
+AM_PA_Enviro_Long <- AM_Folds_df_All %>% dplyr::select(tsmax:aspect) %>%
+  pivot_longer(cols = everything(), names_to = "Type", values_to = "Value")
+AM_PA_Enviro_Long$DataType <- "Presence/Pseudo-absence"
+#Do the same but filtering for occurrence == 1
+AM_Presence_Enviro_Long <- AM_Folds_df_All %>% dplyr::filter(Occurrence == 1) %>% dplyr::select(tsmax:aspect) %>%
+  pivot_longer(cols = everything(), names_to = "Type", values_to = "Value")
+AM_Presence_Enviro_Long$DataType <- "Presence-only"
+#Pivot the environmental df representing the entire study area longer
+Enviro_df_Long <- Enviro_df %>% dplyr::select(tsmax:aspect) %>%
+  pivot_longer(cols = everything(), names_to = "Type", values_to = "Value")
+Enviro_df_Long$DataType <- "Study Area"
+#Rbind all of the dataframes
+All_Enviro_Long <- rbind(AM_PA_Enviro_Long, AM_Presence_Enviro_Long, Enviro_df_Long)
+
+#Create a gg violin plot to look at the spread of the data
+Enviro_AM_plot <- ggplot(All_Enviro_Long, aes(x = DataType, y = Value, fill = DataType)) + 
+  geom_violin(alpha = 0.8) + 
+  theme_cowplot() + 
+  facet_wrap(Type~., scales = "free") + 
+  theme(legend.position = c(0.43,0.12), 
+        axis.text.x = element_blank(), 
+        legend.title = element_text(size = 32), 
+        legend.text = element_text(size =28),
+        strip.background = element_blank(),
+        strip.placement = "outside",
+        strip.text = element_text(size=18)) + 
+  ylab(NULL) + 
+  xlab(NULL) + 
+  scale_fill_manual(values = c("#404788FF", "#55C667FF", "#238A8DFF"))
+#Save the plot
+ggsave2(filename = "./Plots/Environmental_Coverage_Plots/AM_Envrio_Plot.jpeg", plot = Enviro_AM_plot, scale = 1, height = 300, width = 300, units = "mm")
+
+gc()
+```
+
+# Split the data into a training dataset and a separate testing fold
+```{r}
+#Create the training datasets
+AM_Training <- foreach::foreach(AM_data = AM_Folds_df,
+                                k = k_list,
+                                .packages = c("tidyverse")) %dopar% {
+                                  #separate out the first k folds to serve as training data
+                                  Training_Data <- AM_data %>% dplyr::filter(fold <= k)
+                                  #Return the dataframe
+                                  return(Training_Data)
+                                }
+
+#Create the testing datasets
+AM_Testing <- foreach::foreach(AM_data = AM_Folds_df,
+                                k = k_list,
+                                .packages = c("tidyverse")) %dopar% {
+                                  #separate out the first k folds to serve as training data
+                                  Testing_Data <- AM_data %>% dplyr::filter(fold > k)
+                                  #Return the dataframe
+                                  return(Testing_Data)
+                                }
+
+gc()
+```
+
+# Train a BRT and GLM on each Training Dataset
+```{r}
+#Fit BRTS
+AM_BRTs <- foreach::foreach(AM_Data = AM_Training,
+                            k = k_list,
+                            Seed_num = Seed_nums,
+                            .packages = c("gbm", "dismo", "terra", "tidyverse", "pROC", "caret", "CAST")) %dopar% {
+                              #Load required packages
+                              source("BRT_Train.R")
+                              #Fit a BRT using FFS
+                              AM_BRT <- BRT_ffs(AM_Data, k, Seed_num, 0.5, 0.001) 
+                              #CODEEDIT to change bag frac and tolerance
+                              gc()
+                              #Return the final list of BRTs and associated data
+                              return(AM_BRT)
+                            }
+gc()
+#Save all of the BRTs
+for (i in 1:PA_num){
+  for(j in 1:k){
+    saveRDS(AM_BRTs[[i]][[k]][[1]], paste0("./Generated_Data/Models/AM_BRT_PA_", i, "_fold_", j, ".rds"))
+  }
+}
+gc()
+#Fit Glms
+AM_GLMs <- foreach::foreach(AM_Data = AM_Training,
+                            k = k_list,
+                            Seed_num = Seed_nums,
+                            .packages = c("gbm", "dismo", "terra", "tidyverse", "pROC", "caret", "CAST")) %dopar% {
+                              #Load required packages
+                              source("GLM_Train.R")
+                              #Fit a GLM using FFS
+                              AM_GLM <- GLM_ffs(AM_Data, k, Seed_num) 
+                              #CODEEDIT to change bag frac and tolerance
+                              gc()
+                              #Return the final list of GLMs and associated data
+                              return(AM_GLM)
+                            }
+#Save all of the GLMs
+for (i in 1:PA_num){
+  for(j in 1:k){
+    saveRDS(AM_GLMs[[i]][[k]][[1]], paste0("./Generated_Data/Models/AM_GLM_PA_", i, "_fold_", j, ".rds"))
+  }
+}
+gc()
+#Save the GLM and BRT files in their totality
+save(AM_BRTs, AM_GLMs, file = "./Generated_Data/Models/AM_Models.RData")
+```
+
+# Shut down and restart the cluster to free some memory
+```{r}
+parallel::stopCluster(my.cluster)
+
+gc()
+
+my.cluster <- parallel::makeCluster(
+  (PA_num/2),
+  type = "PSOCK"
+)
+
+#Check the cluster definition
+print(my.cluster)
+
+#Register the cluster to be used by %dopar%
+doParallel::registerDoParallel(cl = my.cluster)
+#Check if it is registered
+foreach::getDoParRegistered()
+
+#how many workers are available?
+foreach::getDoParWorkers()
+
+gc()
+```
+
+# Read back in the models
+```{r}
+load("./Generated_Data/Models/AM_Models.RData")
+```
+
+# Evaluate Model Performance
+```{r}
+#Evaluate Model Performance on Testing Data
+AM_Eval <- foreach::foreach(BRTs = AM_BRTs,
+                            GLMs = AM_GLMs,
+                            Train_Data = AM_Training,
+                            Test_Data = AM_Testing,
+                            k = k_list,
+                            Seed_num = Seed_nums,
+                            .packages = c("gbm", "dismo", "terra", "tidyverse", "pROC", "caret", "CAST")) %dopar% {
+                              #Load required packages
+                              source("Model_Evaluation.R")
+                              #Evaluate the models using the testing fold
+                              Eval <- Model_Eval(BRTs, GLMs, Train_Data, Test_Data, k, Seed_num) 
+                              gc()
+                              #Return the Evaluation Metrics
+                              return(Eval)
+                            }
+#Save Model Evaluation Metrics
+for (i in 1:PA_num){
+  write.csv(AM_Eval[[i]], paste0("./Generated_Data/Evaluation_datasets/AM/AM_Eval_", i, ".csv"))
+}
+
+#Calculate average model metrics
+Model_Metrics <- data.frame(AUC_Train = seq(0, 0, length.out = PA_num), 
+                            AUC_Test = seq(0, 0, length.out = PA_num), 
+                            AUCdiff = seq(0, 0, length.out = PA_num),
+                            OErr = seq(0, 0, length.out = PA_num))
+for (i in 1:PA_num){
+  Model_Metrics$AUC_Train[i] <- AM_Eval[[i]]$AUC_Train
+  Model_Metrics$AUC_Test[i] <- AM_Eval[[i]]$AUC_Test
+  Model_Metrics$AUCdiff[i] <- AM_Eval[[i]]$AUCdiff
+  Model_Metrics$OErr[i] <- AM_Eval[[i]]$OErr
+}
+#Save this dataframe
+write.csv(Model_Metrics, paste0("./Generated_Data/Model_Metrics/AM_Metrics.csv"))
+#Calculate column averages
+Avg_Metrics <- data.frame(colMeans(Model_Metrics))
+write.csv(Avg_Metrics, paste0("./Generated_Data/Model_Metrics/AM_Avg_Metrics.csv"))
+
+gc()
+
+#Create null models and calculate evaluation metrics for them to compare to actual models
+AM_Null <- foreach::foreach(BRTs = AM_BRTs,
+                            GLMs = AM_GLMs,
+                            Train_Data = AM_Training,
+                            Test_Data = AM_Testing,
+                            Enviro_data = Enviro_df_mask_List,
+                            k = k_list,
+                            Seed_num = Seed_nums,
+                            .packages = c("gbm", "dismo", "terra", "tidyverse", "pROC", "caret", "CAST")) %dopar% {
+                              #Load required packages
+                              source("Model_Evaluation.R")
+                              #Evaluate the models using the testing fold
+                              Null <- Model_Null_Eval(BRTs, GLMs, Train_Data, Test_Data, k, Seed_num, 
+                                                      Enviro_data %>% dplyr::select(-x, -y))
+                              gc()
+                              #Return the Evaluation Metrics
+                              return(Null)
+                            }
+gc()
+#Save the Null Model Evaluation Metrics
+for (i in 1:PA_num){
+  write.csv(AM_Null[[i]], paste0("./Generated_Data/Evaluation_datasets/AM/AM_Null_", i, ".csv"))
+}
+
+#Generate Plots comparing models and actual model performance
+#Load required packages
+source("Model_Evaluation.R")
+
+#Create box plots of evaluation metrics for null models compared to points representing actual models
+Eval_Plots <- Eval_Plot(AM_Eval, AM_Null, PA_num)
+ggsave2(filename = "./Plots/Eval_Plots/AM_Eval_Plot.jpeg", plot = Eval_Plots[[1]], scale = 1, height = 150, width = 300, units = "mm")
+ggsave2(filename = "./Plots/Eval_Plots/Overall_AM_Eval_Plot.jpeg", plot = Eval_Plots[[2]], scale = 1, height = 75, width = 100, units = "mm")
+
+#Create the above plots representing actual models standardized effect size compared to 95% null model cutoffs for each metric
+SES_Plots <- SES_Plot(AM_Eval, AM_Null, PA_num)
+ggsave2(filename = "./Plots/SES_Plots/AM_SES_Plot.jpeg", plot = SES_Plots[[1]], scale = 1, height = 150, width = 300, units = "mm")
+ggsave2(filename = "./Plots/SES_Plots/Overall_AM_SES_Plot.jpeg", plot = SES_Plots[[2]], scale = 1, height = 75, width = 100, units = "mm")
+gc()
+```
+
+# Shut down and restart the cluster to free some memory
+```{r}
+parallel::stopCluster(my.cluster)
+
+gc()
+
+my.cluster <- parallel::makeCluster(
+  (PA_num/2),
+  type = "PSOCK"
+)
+
+#Check the cluster definition
+print(my.cluster)
+
+#Register the cluster to be used by %dopar%
+doParallel::registerDoParallel(cl = my.cluster)
+#Check if it is registered
+foreach::getDoParRegistered()
+
+#how many workers are available?
+foreach::getDoParWorkers()
+
+gc()
+```
+
+# Predict Habitat Suitability and Binary Occurrence of AM throughout the Salish Sea
+
+## Habitat Suitability Predictions and Uncertainty Quantification
+```{r}
+gc()
+#Generate predictions of habitat suitability
+AM_Predictions <- foreach::foreach(BRTs = AM_BRTs,
+                            GLMs = AM_GLMs,
+                            Enviro_data_w = Enviro_Layer_List,
+                            k = k_list,
+                            Seed_num = Seed_nums,
+                            .packages = c("gbm", "dismo", "terra", "tidyverse", "pROC", "caret", "CAST")) %dopar% {
+                              #Load required packages
+                              source("Model_Prediction.R")
+                              
+                              #unwrap the Enviro_Layers
+                              Enviro_data <- terra::unwrap(Enviro_data_w)
+                              #Turn rock and exp into factor variables
+                              Enviro_data$exp <- as.factor(Enviro_data$exp)
+                              Enviro_data$rock <- as.factor(Enviro_data$rock)
+                              
+                              #Generate Predictions
+                              AM_Pred <- Prediction(BRTs, GLMs, Enviro_data, k, Seed_num)
+                              gc()
+                              #Return the Predictions
+                              return(AM_Pred)
+                            }
+
+#Unpack all of the predictions and create final predictions, uncertainty metrics, save layers etc. 
+
+#Create lists to hold everything 
+AM_PA_Pred_list <- list()
+AM_All_Pred_list <- list()
+AM_CV_Uncertainty_list <- list()
+AM_Model_Uncertainty_list <- list()
+#Populate the lists
+for (i in 1:PA_num){
+  AM_PA_Pred_list[[i]] <- unwrap(AM_Predictions[[i]][[1]])
+  AM_All_Pred_list[[i]] <- unwrap(AM_Predictions[[i]][[2]])
+  AM_CV_Uncertainty_list[[i]] <- unwrap(AM_Predictions[[i]][[3]])
+  AM_Model_Uncertainty_list[[i]] <- unwrap(AM_Predictions[[i]][[4]])
+}
+gc()
+#Create raster stacks for all of the above
+AM_PA_Pred <- terra::rast(AM_PA_Pred_list)
+AM_All_Pred <- terra::rast(AM_All_Pred_list)
+AM_CV_Uncertainty <- terra::rast(AM_CV_Uncertainty_list)
+AM_Model_Uncertainty <- terra::rast(AM_Model_Uncertainty_list)
+gc()
+
+#Save all of these raster stacks
+terra::writeRaster(AM_PA_Pred, "./Processed_Kelp_Layers/LO_Predictions/AM_PA_Preds.tif", overwrite = TRUE)
+terra::writeRaster(AM_All_Pred, "./Processed_Kelp_Layers/LO_Predictions/AM_All_Preds.tif", overwrite = TRUE)
+terra::writeRaster(AM_CV_Uncertainty, "./Processed_Kelp_Layers/Other_Uncertainty/AM_CV_Uncertainty.tif", overwrite = TRUE)
+terra::writeRaster(AM_Model_Uncertainty, "./Processed_Kelp_Layers/Other_Uncertainty/AM_Model_Uncertainty.tif", overwrite = TRUE)
+gc()
+
+#Create Final prediction and uncertainty layers
+AM_LO <- terra::mean(AM_PA_Pred, na.rm = TRUE)
+AM_Overall_Uncertainty <- terra::stdev(AM_All_Pred, na.rm = TRUE)/sqrt(dim(AM_All_Pred)[3])
+AM_PA_Uncertainty <- terra::stdev(AM_PA_Pred, na.rm = TRUE)/sqrt(dim(AM_PA_Pred)[3])
+AM_Avg_CV_Uncertainty <- terra::mean(AM_CV_Uncertainty, na.rm = TRUE)
+AM_Avg_Model_Uncertainty <- terra::mean(AM_Model_Uncertainty, na.rm = TRUE)
+gc()
+
+#Save these rasters
+terra::writeRaster(AM_LO, "./Processed_Kelp_Layers/LO_Predictions/AM_LO_Predictions.tif", overwrite = TRUE)
+terra::writeRaster(AM_Overall_Uncertainty, "./Processed_Kelp_Layers/Overall_Uncertainty/AM_Overall_Uncertainty.tif", overwrite = TRUE)
+terra::writeRaster(AM_PA_Uncertainty, "./Processed_Kelp_Layers/Other_Uncertainty/AM_PA_Uncertainty.tif", overwrite = TRUE)
+terra::writeRaster(AM_Avg_CV_Uncertainty, "./Processed_Kelp_Layers/Other_Uncertainty/AM_Avg_CV_Uncertainty.tif", overwrite = TRUE)
+terra::writeRaster(AM_Avg_Model_Uncertainty, "./Processed_Kelp_Layers/Other_Uncertainty/AM_Avg_Model_Uncertainty.tif", overwrite = TRUE)
+gc()
+```
+
+# Shut down and restart the cluster to free some memory
+Also remove large raster stacks from memory
+```{r}
+rm(AM_All_Pred)
+rm(AM_All_Pred_list)
+rm(AM_PA_Pred)
+rm(AM_PA_Pred_list)
+rm(AM_CV_Uncertainty)
+rm(AM_CV_Uncertainty_list)
+rm(AM_Model_Uncertainty)
+rm(AM_Model_Uncertainty_list)
+rm(AM_Predictions)
+
+parallel::stopCluster(my.cluster)
+
+gc()
+
+my.cluster <- parallel::makeCluster(
+  (PA_num/2),
+  type = "PSOCK"
+)
+
+#Check the cluster definition
+print(my.cluster)
+
+#Register the cluster to be used by %dopar%
+doParallel::registerDoParallel(cl = my.cluster)
+#Check if it is registered
+foreach::getDoParRegistered()
+
+#how many workers are available?
+foreach::getDoParWorkers()
+
+gc()
+```
+
+## Read back in all of the final LO and uncertainty raster layers
+```{r}
+AM_LO <- terra::rast("./Processed_Kelp_Layers/LO_Predictions/AM_LO_Predictions.tif")
+AM_Overall_Uncertainty <- terra::rast("./Processed_Kelp_Layers/Overall_Uncertainty/AM_Overall_Uncertainty.tif")
+AM_PA_Uncertainty <- terra::rast("./Processed_Kelp_Layers/Other_Uncertainty/AM_PA_Uncertainty.tif")
+AM_Avg_CV_Uncertainty <- terra::rast("./Processed_Kelp_Layers/Other_Uncertainty/AM_Avg_CV_Uncertainty.tif")
+AM_Avg_Model_Uncertainty <- terra::rast("./Processed_Kelp_Layers/Other_Uncertainty/AM_Avg_Model_Uncertainty.tif")
+```
+
+## Determine the optimal threshold for converting predictions to binary presence/absence layers
+```{r}
+gc()
+#Load the functions needed
+source("Model_Prediction.R")
+
+#Determine the TSS and OErr and different thresholds
+AM_Threshold_Data <- Optimize_Threshold(AM_Folds_df_All, AM_BRTs, AM_GLMs, PA_num, k_list, Seed_nums)
+#Save the two dataframes
+write.csv(AM_Threshold_Data[[1]], "./Generated_Data/Prediction_datasets/AM_Predictions.csv")
+write.csv(AM_Threshold_Data[[2]], "./Generated_Data/Threshold_datasets/AM_Thresholds.csv")
+
+#Determine the optimal threshold 
+AM_Potential_Thresholds <- AM_Threshold_Data[[2]] %>% dplyr::filter(OErr < 0.1)
+AM_Optimal_Threshold_Location <- which.max(AM_Potential_Thresholds$TSS)
+AM_Optimal_TSS <- AM_Potential_Thresholds$TSS[AM_Optimal_Threshold_Location]
+AM_Optimal_Threshold <- AM_Potential_Thresholds$Threshold[AM_Optimal_Threshold_Location]
+
+#Set up a dataframe of optimal threshold and TSS and save 
+AM_Optimal_Threshold_df <- data.frame(AM_Optimal_Threshold, AM_Optimal_TSS)
+colnames(AM_Optimal_Threshold_df) <- c("Threshold", "TSS")
+write.csv(AM_Optimal_Threshold_df, "./Generated_Data/Threshold_datasets/AM_Optimal_Threshold.csv")
+
+#Create a density plot of false TP, FP, TN, FN
+AM_Density_Plot <- Density_Plot(AM_Threshold_Data[[1]], AM_Optimal_Threshold)
+AM_Density_Plot
+ggsave2(filename = "./Plots/Density_Plots/AM_Density_Plot.jpeg", plot = AM_Density_Plot, scale = 1, height = 150, width = 225, units = "mm")
+gc()
+```
+
+## Create the final binary prediction layer
+```{r}
+#Create the layer
+AM_BP <- AM_LO >= AM_Optimal_Threshold
+#save the raster
+terra::writeRaster(AM_BP, "./Processed_Kelp_Layers/Binary_Predictions/AM_Binary_Predictions.tif", overwrite = TRUE)
+gc()
+```
+
+## Spatialize Model Residuals
+```{r}
+#Sptialize the residuals for the models for each PA_num dataset
+AM_Residuals <- foreach::foreach(BRTs = AM_BRTs,
+                                 GLMs = AM_GLMs,
+                                 Points_w = AM_Folds,
+                                 Enviro_Data_w = Enviro_Layer_List,
+                                 k = k_list,
+                                 .packages = c("terra", "tidyverse", "sf")) %dopar% {
+                                
+                                   #Load the required functions
+                                   source("Model_Prediction.R")
+                                   #unwrap the terra objects
+                                   Enviro_Data <- unwrap(Enviro_Data_w)
+                                   Points <- unwrap(Points_w)
+                                   #Generate spatial Residuals for each dataset
+                                   AM_PA_Residuals <- Model_Residuals(BRTs, GLMs, Points, Enviro_Data, k)
+                                   gc()
+                                   #return these layers
+                                   return(AM_PA_Residuals)
+                                 }
+gc()
+#Unwrap the Residual rasters
+AM_Residuals_u <- Unwrapper(AM_Residuals)
+#Create a raster stack of all the residuals
+AM_Residual_Stack <- terra::rast(AM_Residuals_u)
+#Save the model residuals for each PA_num dataset
+terra::writeRaster(AM_Residual_Stack, "./Processed_Kelp_Layers/Model_Residuals/AM_Residuals.tif", overwrite = TRUE)
+#Take the averge of all residuals
+AM_Avg_Residuals <- terra::mean(AM_Residual_Stack, na.rm = TRUE)
+#Save the average residuals
+terra::writeRaster(AM_Avg_Residuals, "./Processed_Kelp_Layers/Model_Residuals/AM_Overall_Residuals.tif", overwrite = TRUE)
+gc()
+```
+
+# Shut down the parallel cluster
+```{r}
+parallel::stopCluster(my.cluster)
+gc()
+```
+
+## Create a spatial layer showing where our models extrapolate beyond their training data
+```{r}
+#Load the functions needed
+source("Model_Prediction.R")
+
+#Create the layer
+AM_Mask <- Kelp_Masks(AM_Training, Enviro_Layers, PA_num)
+#Save the layer
+terra::writeRaster(AM_Mask, "./Processed_Kelp_Layers/Prediction Masks/AM_Enviro_Mask.tif", overwrite = TRUE)
+gc()
+```
+
+## Create maps of all the final prediction/uncertainty/residual/extrapolation layers
+```{r}
+#Load the functions needed
+source("Mapping_Functions.R")
+
+#Create a map for the overall predictions as percent likelihood of occurrence for present day
+AM_Overall_Predicitions_Plot <- RC_Map(AM_LO, "Likelihood of \nOccurence", "mean", BC_Coast)
+ggsave2(filename = "./Plots/Maps/LO_Plots/AM_LO_Map.jpeg", plot = AM_Overall_Predicitions_Plot, scale = 1, height = 188, width = 140, units = "mm")
+gc()
+#Create a map of present day PA predictions 
+AM_PA_Plot <- RD_Map(AM_BP, "Alaria\nmarginata", BC_Coast)
+ggsave2(filename = "./Plots/Maps/Binary_Occurence_Plots/AM_Binary_Predictions_Map.jpeg", plot = AM_PA_Plot, scale = 1, height = 188, width = 145, units = "mm")
+gc()
+#Create a buffer map displaying the proportion of suitable AM habitat along parts of the coast
+AM_Buffer_Map <- RD_Map_2(BC_Coast, SS_Mask, AM_BP) 
+ggsave2(filename = "./Plots/Maps/Binary_Occurence_Plots/AM_Buffer_PSH_Map.jpeg", plot = AM_Buffer_Map, scale = 1, height = 188, width = 140, units = "mm")
+gc()
+#Create a map of the standard deviation of predictions for present day
+AM_Uncertainty_Plot <- RC_Map(AM_Overall_Uncertainty, "Overall\nPrediction\nUncertainty", "std", BC_Coast)
+ggsave2(filename = "./Plots/Maps/Uncertainty_Plots/AM_Uncertainty_Map.jpeg", plot = AM_Uncertainty_Plot, scale = 1, height = 188, width = 140, units = "mm")
+gc()
+#Create maps for each individual uncertainty metric
+AM_Method_Uncertainty_Plot <- RC_Map(AM_Avg_Model_Uncertainty, "Ensemble\nUncertainty", "mean", BC_Coast)
+AM_CV_Uncertainty_Plot <- RC_Map(AM_Avg_CV_Uncertainty, "CV\nUncertainty", "mean", BC_Coast)
+AM_PA_Uncertainty_Plot <- RC_Map(AM_PA_Uncertainty, "Pseudo-\nabsence\nUncertainty", "std", BC_Coast)
+gc()
+#Create a combo plot for all four uncertainty metrics
+AM_Combo_Plot <- plot_grid(AM_Method_Uncertainty_Plot, AM_CV_Uncertainty_Plot, AM_PA_Uncertainty_Plot, AM_Uncertainty_Plot, nrow = 2, labels = "AUTO")
+ggsave2(filename = "./Plots/Maps/Combo_Plots/AM_Combo_Map.jpeg", plot = AM_Combo_Plot, scale = 1, height = 250, width = 210, units = "mm")
+gc()
+#Create a map of model residuals
+AM_Residual_Plot <- RC_Map_2(AM_Avg_Residuals, "Model \nResiduals", "mean", BC_Coast)
+ggsave2(filename = "./Plots/Maps/Residual_Plots/AM_Residual_Map.jpeg", plot = AM_Residual_Plot, scale = 1, height = 188, width = 140, units = "mm")
+gc()
+#Create a map displaying the extrapolation mask for AM
+AM_Mask_Plot <- RC_Map(as.numeric(AM_Mask), "Number of\nExtrapolated\nPredictors", "category", BC_Coast)
+ggsave2(filename = "./Plots/Maps/Mask_Maps/AM_Mask_Map.jpeg", plot = AM_Mask_Plot, scale = 1, height = 188, width = 140, units = "mm")
+gc()
+```
+
+# Create a new cluster with half PA_num cores
+```{r}
+my.cluster <- parallel::makeCluster(
+  (PA_num/2),
+  type = "PSOCK"
+)
+
+#Check the cluster definition
+print(my.cluster)
+
+#Register the cluster to be used by %dopar%
+doParallel::registerDoParallel(cl = my.cluster)
+#Check if it is registered
+foreach::getDoParRegistered()
+
+#how many workers are available?
+foreach::getDoParWorkers()
+
+gc()
+```
+
+# Evaluating predictor influence
+
+# Calculate predictor importance
+```{r}
+#Load the functions needed
+source("Model_RI.R")
+
+#Compute overall RI for the models
+AM_RI <- RelInf(AM_BRTs, AM_GLMs, Enviro_Layer_List, k_list, PA_num)
+gc()
+
+#Save the dataset and plot
+write.csv(AM_RI[[2]],"./Generated_Data/RI_datasets/AM_RI.csv")
+ggsave2(filename = "./Plots/RI_Plots/AM_RI_Plot.jpeg", plot = AM_RI[[1]], scale = 1, height = 150, width = 200, units = "mm")
+```
+
+# Evaluation Strip
+
+## Set up for Evaluation Strip
+```{r}
+#Set up dataframes for performing the evaluation strip method for any kelp species 
+gc()
+#Calculate the median, 10th and 90th quantile of the data to use in the creation of evaluation strip plots
+Enviro_Medians <- apply(Enviro_df, 2, median)
+Enviro_10 <- apply(Enviro_df, 2, quantile, probs = 0.1)
+Enviro_90 <- apply(Enviro_df, 2, quantile, probs = 0.9)
+#Calculate the max and min for each variable for creating the full range evaluation strips should be created over
+Enviro_Minmax <- terra::minmax(Enviro_Layers)
+
+#Create a dataframe for prediction to occur onto for each of the predictor variables of interest.
+#Set up a base dataframe
+Evaluation_Strip_Base <- data.frame()
+Evaluation_Strip_Base_Max <- data.frame()
+Evaluation_Strip_Base_Min <- data.frame()
+for (i in 1:1000){
+  Evaluation_Strip_Base[i,1:ncol(Enviro_df)] <- Enviro_Medians
+  Evaluation_Strip_Base_Max[i,1:ncol(Enviro_df)] <- Enviro_90
+  Evaluation_Strip_Base_Min[i,1:ncol(Enviro_df)] <- Enviro_10
+}
+#name the dataframe columns
+colnames(Evaluation_Strip_Base) <- colnames(Enviro_df)
+colnames(Evaluation_Strip_Base_Max) <- colnames(Enviro_df)
+colnames(Evaluation_Strip_Base_Min) <- colnames(Enviro_df)
+
+#Set up a dataframe where values ranging the full environmental conditions for each variable are stored
+#Also set up a dataframe including the min and max values of predictors for the two present day decades
+Evaluation_Strip_Range <- Evaluation_Strip_Base
+for (i in 1:ncol(Evaluation_Strip_Range)){
+  Evaluation_Strip_Range[,i] <- seq(from = min(Enviro_Minmax[1,i]), 
+                                    to = max(Enviro_Minmax[2,i]), 
+                                    length.out = 1000)
+}
+
+#Adjust things for the factor variables
+
+#Base dataframes
+Evaluation_Strip_Base$exp <- 2
+Evaluation_Strip_Base$rock <- 1
+Evaluation_Strip_Base$exp <- factor(Evaluation_Strip_Base$exp, levels = c("1","2", "3", "4")) 
+Evaluation_Strip_Base$rock <- factor(Evaluation_Strip_Base$rock, levels = c("0", "1")) 
+
+Evaluation_Strip_Base_Max$exp <- 4
+Evaluation_Strip_Base_Max$rock <- 1
+Evaluation_Strip_Base_Max$exp <- factor(Evaluation_Strip_Base_Max$exp, levels = c("1","2", "3", "4")) 
+Evaluation_Strip_Base_Max$rock <- factor(Evaluation_Strip_Base_Max$rock, levels = c("0", "1")) 
+
+Evaluation_Strip_Base_Min$exp <- 1
+Evaluation_Strip_Base_Min$rock <- 0
+Evaluation_Strip_Base_Min$exp <- factor(Evaluation_Strip_Base_Min$exp, levels = c("1","2", "3", "4")) 
+Evaluation_Strip_Base_Min$rock <- factor(Evaluation_Strip_Base_Min$rock, levels = c("0", "1")) 
+
+#Range dataframe
+Evaluation_Strip_Range$exp <- c(rep(1, 250), rep(2, 250), rep(3,250), rep(4,250))
+Evaluation_Strip_Range$exp <- factor(Evaluation_Strip_Range$exp, levels = c("1","2", "3", "4"))
+
+Evaluation_Strip_Range$rock <- c(rep(0,500), rep(1,500))
+Evaluation_Strip_Range$rock <- factor(Evaluation_Strip_Range$rock, levels = c("0", "1"))
+
+#Create lists of these things to use in parallel loops
+ES_Base_List <- rep(list(Evaluation_Strip_Base), times = PA_num)
+ES_Base_Min_List <- rep(list(Evaluation_Strip_Base_Min), times = PA_num)
+ES_Base_Max_List <- rep(list(Evaluation_Strip_Base_Max), times = PA_num)
+ES_Range_List <- rep(list(Evaluation_Strip_Range), times = PA_num)
+gc()
+```
+
+## Perform Evaluation strip
+```{r}
+#Perform Evaluation Strip
+AM_ES <- foreach::foreach(BRTs = AM_BRTs,
+                          GLMs = AM_GLMs,
+                          Enviro_data = Enviro_df_List,
+                          k = k_list,
+                          Seed_num = Seed_nums,
+                          Base = ES_Base_List,
+                          Base_Min = ES_Base_Min_List,
+                          Base_Max = ES_Base_Max_List,
+                          Range = ES_Range_List,
+                          .packages = c("gbm", "dismo", "terra", "tidyverse", "pROC", "caret", "CAST")) %dopar% {
+                              #Load the required functions
+                              source("Model_ES.R")
+                            
+                              #Turn rock and exp into factor variables
+                              Enviro_data$exp <- as.factor(Enviro_data$exp)
+                              Enviro_data$rock <- as.factor(Enviro_data$rock)
+                              
+                              #Generate ES Predictions
+                              AM_ES_Preds <- ES_Predictions(Enviro_data, Base, Base_Max, 
+                                                            Base_Min, Range, BRTs, GLMs, k, Seed_num)
+                              gc()
+                              #Return the Predictions
+                              return(AM_ES_Preds)
+                          }
+gc()
+
+#Create dataframes for the 10th, median, and 90th quantiles for all folds and PA datasets
+AM_ES_Median <- AM_ES[[1]][[1]][[1]]
+AM_ES_Median$fold <- 1
+AM_ES_Median$PA_dataset <- 1
+AM_ES_90 <- AM_ES[[1]][[2]][[1]]
+AM_ES_90$fold <- 1
+AM_ES_90$PA_dataset <- 1
+AM_ES_10 <- AM_ES[[1]][[3]][[1]]
+AM_ES_10$fold <- 1
+AM_ES_10$PA_dataset <- 1
+count <- 1
+for (i in 1:PA_num){
+  for(j in 1:k){
+    if (count > 1){
+      AM_ES[[i]][[1]][[j]]$fold <- j
+      AM_ES[[i]][[1]][[j]]$PA_dataset <- i
+      AM_ES[[i]][[2]][[j]]$fold <- j
+      AM_ES[[i]][[2]][[j]]$PA_dataset <- i
+      AM_ES[[i]][[3]][[j]]$fold <- j
+      AM_ES[[i]][[3]][[j]]$PA_dataset <- i
+      AM_ES_Median <- rbind(AM_ES_Median, AM_ES[[i]][[1]][[j]])
+      AM_ES_90 <- rbind(AM_ES_90, AM_ES[[i]][[2]][[j]])
+      AM_ES_10 <- rbind(AM_ES_10, AM_ES[[i]][[3]][[j]])
+    }
+    count <- count + 1
+  }
+}
+#Create a variable for row number and pivot them all longer
+AM_ES_Median$Row <- rep(seq(1:1:1000),times = PA_num*k)
+AM_ES_Median_Long <- AM_ES_Median %>% tidyr::pivot_longer(cols = tsmax:aspect, values_to = "ES_Med", names_to = "Pred")
+AM_ES_90$Row <- rep(seq(1:1:1000),times = PA_num*k)
+AM_ES_90_Long <- AM_ES_90 %>% tidyr::pivot_longer(cols = tsmax:aspect, values_to = "ES_90", names_to = "Pred")
+AM_ES_10$Row <- rep(seq(1:1:1000),times = PA_num*k)
+AM_ES_10_Long <- AM_ES_90 %>% tidyr::pivot_longer(cols = tsmax:aspect, values_to = "ES_10", names_to = "Pred")
+#Merge all of the ES dataframes
+AM_ES_Merge <- merge(AM_ES_10_Long, merge(AM_ES_Median_Long, AM_ES_90_Long, by = c("fold", "PA_dataset", "Row", "Pred")), by = c("fold", "PA_dataset", "Row", "Pred") )
+
+#Set up the ES range data so it can be merged with the ES data as an Enviro column
+ES_Enviro <- Evaluation_Strip_Range
+ES_Enviro$Row <- seq(1:1:1000)
+ES_Enviro$exp <- as.numeric(ES_Enviro$exp)
+ES_Enviro$rock <- as.numeric(ES_Enviro$rock)
+ES_Enviro_Long <- ES_Enviro %>% tidyr::pivot_longer(cols = tsmax:aspect, values_to = "Enviro", names_to = "Pred")
+#Merge
+AM_ES_Enviro <- merge(AM_ES_Merge, ES_Enviro_Long, by = c("Row","Pred"))
+
+#Save this dataframe
+write.csv(AM_ES_Enviro, "./Generated_Data/ES_datasets/AM_ES.csv")
+gc()
+```
+
+## Create Evaluation Strip Plots
+```{r}
+#Load the required functions
+source("Model_ES.R")
+
+#Read back in the ES data
+AM_ES_Enviro <- read.csv("./Generated_Data/ES_datasets/AM_ES.csv") %>% dplyr::select(-X)
+#Create a list of variables names
+EnviroNames <- c("Maximum SST (\u00B0C)", "Maximum Bottom Temperature (\u00B0C)", "Minimum SST (\u00B0C)", "Minimum Bottom Temperature (\u00B0C)", "Mean Surface Salinity (PSS)", "Minimum Surface Salinity(PSS)", "Minimum Bottom Salinity (PSS)", "Mean Bottom Nitrate Concentration (mol/m^3)", "Minimum Surface Nitrate Cooncentration (mol/m^3)", "Minimum Bottom Nitrate Concentration (mol/m^3)", "Maximum Bottom Current (m/s)", "Mean Shortwave Radiation (W/m^2)", "Relative Exposure Index", "Subtidal Rock Occurrence", "Distance to Intertidal Rock (m)", "Slope (deg)", "Aspect (deg)")
+#Create a lost of variable IDs
+Enviro_ids <- colnames(Enviro_df)
+
+ES_Plots <- list()
+#Create a median, 90th, and 10th percentile evaluation strip plot for each variable
+for (i in 1:length(Enviro_ids)){
+  ES_Plots[[i]] <- ES_Plotter(AM_ES_Enviro, Enviro_ids[i], EnviroNames[i])
+  if (Enviro_ids[i] %in% c("exp", "rock")){
+    ES_Plots[[i]] <- ES_Factor_Plotter(AM_ES_Enviro, Enviro_ids[i], EnviroNames[i])
+  }
+  ggsave2(filename = paste0("./Plots/ES_Plots/AM/AM_", Enviro_ids[i], "_ES_Plot.jpeg"), plot = ES_Plots[[i]], scale = 1, height = 100, width = 300, units = "mm")
+}
+gc()
+```
+
+# Shut down the parallel cluster
+```{r}
+parallel::stopCluster(my.cluster)
+```

@@ -1,0 +1,357 @@
+---
+title: "Creating Final Figures"
+author: "Matt Csordas"
+date: "2024-10-29"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Load the required packages
+```{r}
+library(tidyverse)
+library(terra)
+library(sf)
+library(viridisLite)
+library(viridis)
+library(cowplot)
+library(RColorBrewer)
+library(tidyterra)
+library(ggspatial)
+library(ggExtra)
+library(dismo)
+library(deldir)
+library(gridExtra)
+library(scales)
+library(ggExtra)
+library(ggtext)
+```
+
+# Create the map for Figure 1
+Salish Sea region with an inset of the larger coast with the region highlighted, The Salish Sea map should have all surveys represented as colour coded points based on survey type.
+```{r}
+#Read in the Environmental Layers
+Enviro_Layers <- terra::rast("./Processed_Enviro_Data/Enviro_Layers.tif")
+#Read in the Salish Sea mask
+SS_Mask <- terra::vect("./Salish_Sea_Mask/SS_Mask.shp") %>% terra::project(crs(Enviro_Layers))
+SS_Boundary <- terra::vect("./Salish_Sea_Mask/salish_sea_basin_boundary.shp") %>% terra::project(crs(Enviro_Layers))
+#Read in a vector of the BC  coast
+BC_Coast <- terra::vect("./Coastline/GSHHS_f_L1.shp") %>% terra::project(crs(Enviro_Layers))
+World_Map <- terra::vect("./Coastline/GSHHS_f_L1.shp")
+Canada <- terra::vect("./Coastline/Canada_UTM10.shp") %>% terra::project("epsg:4326")
+
+#Read in all of the transects I am using data from
+All_Transects <- terra::vect("./Survey_Locations/Transect_Points.shp") %>% terra::project(crs(Enviro_Layers)) %>% terra::mask(SS_Mask)
+
+#Get the transects into a format where each has a code to identify its survey type by
+All_Transects$Survey_Type <- "ROV"
+for (i in 1:nrow(All_Transects)){
+  if (grepl("BHM",All_Transects$Survey_Typ[i])){
+    All_Transects$Survey_Type[i] <- "Diver"
+  }
+  if (grepl("MSp",All_Transects$Survey_Typ[i])){
+    All_Transects$Survey_Type[i] <- "Diver"
+  }
+  if (grepl("GSU",All_Transects$Survey_Typ[i])){
+    All_Transects$Survey_Type[i] <- "Diver"
+  }
+  if (grepl("Reef_Check",All_Transects$Survey_Typ[i])){
+    All_Transects$Survey_Type[i] <- "Diver"
+  }
+  if (grepl("WDNR",All_Transects$Survey_Typ[i])){
+    All_Transects$Survey_Type[i] <- "Towed Camera"
+  }
+}
+
+All_Transects_df <- sf::st_as_sf(All_Transects) %>% dplyr::mutate(x = sf::st_coordinates(.)[,1], y = sf::st_coordinates(.)[,2]) %>% st_drop_geometry()
+
+#Plot the transects spatially over the Salish Sea Shapefile
+Transect_Map <- ggplot() + geom_sf(data = SS_Boundary, fill = NA, color = "black", linewidth = 0.75, linetype = "twodash") + geom_sf(data = BC_Coast) + coord_sf(crs = st_crs(3005)) + geom_point(data = All_Transects_df, aes(x=x, y=y, color = Survey_Type), size = 2)+ scale_color_manual(name = "Survey Type", values = c("#91B3B6", "#EDAF97", "#613f74")) + annotation_scale(location = "bl", width_hint = 0.5, height = unit (5, "mm"), text_cex = 1.5) + annotation_north_arrow(location = "bl", which_north = "true", pad_x = unit(0, "mm"), pad_y = unit(10, "mm"), style = north_arrow_fancy_orienteering(text_size = 16), height = unit(2.5, "cm"), width = unit(2.5, "cm")) + theme_cowplot() + ylim(c(220000, 665000)) + xlab(element_blank()) + ylab(element_blank()) + theme(legend.position = c(0.4,0.155), legend.title=element_text(size=16), legend.text = element_text(size=14), legend.text.align = 0, legend.title.align = 0, legend.justification = c("right","top"), legend.box.just = "right") + theme(axis.text.x = element_text(size = 14), axis.text.y = element_text(size = 14)) + theme(panel.border = element_rect(color = "black", fill = NA, linewidth = 0.75), axis.line = element_blank()) + scale_x_continuous(name = waiver(), limits = c(1000000, 1300000), n.breaks = 4) + geom_segment(aes(x = 1037600, xend = 1037600, y = 590000, yend = 603000), color = "black", linewidth = 0.75, linetype = "twodash") + geom_text(aes(x=1139000, y = 372000, label = "Juan de Fuca Strait"), angle = -17, size = 3.5) + geom_label(aes(x=1228000, y = 435000, label = "Gulf and San\nJuan Islands"), size = 3.5, fill = "white", alpha = 0.5, label.size = NA) + geom_text(aes(x=1290000, y = 325000, label = "Puget\nSound"), size = 3.5) + geom_text(aes(x=1169000, y = 478000, label = "Central Strait\nof Georgia"), angle = -30, size = 3.5) + geom_text(aes(x=1027000, y = 570000, label = "Northern\nStrait of\nGeorgia"), size = 3.5)
+
+#Plot North America with a box over the Salish sea
+NA_Map <-ggplot() + geom_sf(data = World_Map, fill = "#878c8c", color = "#878c8c", linewidth = 0.01) + geom_sf(data = Canada, color = "#878c8c", fill = "#e5e5e5", linewidth = 0.05) + theme_cowplot() + xlim(c(-165, -105)) + ylim(c(24, 62)) + xlab(element_blank()) + ylab(element_blank()) + theme(legend.position = "none") + theme(axis.text.x = element_blank(), axis.text.y = element_blank(), axis.ticks = element_blank()) + geom_rect(aes(xmin = -126, ymin = 47, xmax = -122, ymax = 52), fill = "#F4E76E", colour = "black", size = 0.6, alpha = 0.4) + theme(panel.background = element_rect(fill = "white")) + theme(panel.border = element_rect(color = "black", fill = NA, linewidth = 0.75), axis.line = element_blank()) + geom_text(aes(x=-112, y = 56, label = "Canada"), size = 5) + geom_text(aes(x=-110, y = 39, label = "USA"), size = 5, color = "white") + geom_text(aes(x=-131, y = 47, label = "Salish\nSea"), size = 3.5)
+
+Inset_Map <- ggdraw(Transect_Map) + draw_plot(NA_Map, x = 0.54, y = 0.63, width = 0.425, height = 0.445)
+
+ggsave2(filename = "./Plots/Final_Figures/Fig_1.jpeg", plot = Inset_Map, scale = 1, height = 250, width = 190, units = "mm")
+
+```
+
+# Create Figure 2
+
+## Read in species prediction layers and calculate extent for species and morphological groups
+```{r}
+#Import all of the presence/absence predictions
+AM_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/AM_Binary_Predictions.tif")
+CO_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/CO_Binary_Predictions.tif")
+NFAC_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/NFAC_Binary_Predictions.tif")
+NT_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/NT_Binary_Predictions.tif")
+PL_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/PL_Binary_Predictions.tif")
+PT_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/PT_Binary_Predictions.tif")
+SA_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/SA_Binary_Predictions.tif")
+SLHN_Preds <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/SLHN_Binary_Predictions.tif")
+
+#Stack them all and convert to a dataframe
+Pred_df <- as.data.frame(terra::rast(list(AM_Preds, CO_Preds, NFAC_Preds, NT_Preds, PL_Preds, PT_Preds, SA_Preds, SLHN_Preds)))
+
+#Create a column for just if there was any kelp in general
+rowMax <- function(data) as.data.frame(sapply(as.data.frame(t(data)), max, na.rm = TRUE))
+
+Pred_df$Kelp <- rowMax(Pred_df)
+
+names(Pred_df) <- c("AM","CO","NFAC","NT","PL","PT","SA","SLHN","Total")
+
+#Total Area
+Overall_Extent <- nrow(Pred_df)*89.98229*89.98229/1000000
+
+#Calculate the number of cells each species was predicted to be present in and multiply this by the area of a cell
+Extent <- data.frame(colSums(Pred_df)*89.98229*89.98229/(1000*1000))
+names(Extent) <- "Area"
+Extent$Proportion <- Extent$Area/Overall_Extent*100
+Extent$Species <- rownames(Extent)
+Extent$Species <- factor(Extent$Species, levels = c("AM","CO","NFAC","NT","PL","PT","SA","SLHN","Total"))
+ 
+#Create a version that is extent of the different functional types of kelp forest...
+Prostrate_df_inital <- as.data.frame(terra::rast(list(AM_Preds, CO_Preds, NFAC_Preds, PL_Preds, SLHN_Preds)))
+Prostrate_df <- data.frame(rowMax(Prostrate_df_inital))
+Stipitate_df <- as.data.frame(terra::rast(list(PT_Preds)))
+Canopy_df <- as.data.frame(terra::rast(list(NT_Preds)))
+Weedy_df <- as.data.frame(terra::rast(list(SA_Preds)))
+ 
+#cbind each individual dataframe
+Func_df <- cbind(Stipitate_df, Canopy_df, Weedy_df, Prostrate_df)
+Func_df$Kelp <- rowMax(Func_df)
+names(Func_df) <- c("Stipitate", "Canopy", "Weedy/\nInvasive", "Prostrate", "Total")
+ 
+#Calculate the number of cells each species was predicted to be present in and multiply this by the area of a cell
+Func_Extent <- data.frame(colSums(Func_df)*89.98229*89.98229/1000000)
+names(Func_Extent) <- "Area"
+Func_Extent$Proportion <- Func_Extent$Area/Overall_Extent*100
+Func_Extent$Species <- rownames(Func_Extent)
+Func_Extent$Species <- factor(Func_Extent$Species, levels = c("Stipitate", "Canopy", "Weedy/\nInvasive", "Prostrate", "Total"))
+```
+
+## Read in data for maps
+```{r}
+#Load in the BC Coastline and SS Mask
+SS_Mask <- terra::vect("./Salish_Sea_Mask/SS_Mask.shp") %>% terra::project(crs("epsg:3005"))
+BC_Coast <- terra::vect("./Coastline/GSHHS_f_L1.shp") %>% terra::project(crs("epsg:3005")) %>% terra::mask(SS_Mask)
+
+#Load in richness raster
+Richness <- terra::rast("./Processed_Kelp_Layers/Diversity_Summaries/Predicted_Richness_Ag.tif") 
+#Load in the fine scale morphological diversity raster
+Morph <- terra::rast("./Processed_Kelp_Layers/Diversity_Summaries/Predicted_Morphological_Diversity_Ag.tif")
+```
+
+## Code for extent plot and diversity map combo plot
+```{r}
+#Shared theme (same sizes as the richness/morphology figure)
+base_theme <- theme_classic(base_size = 8) +
+  theme(
+    axis.text         = element_text(colour = "black", size = 7),
+    axis.title        = element_text(size = 9),
+    axis.line         = element_line(linewidth = 0.3),
+    axis.ticks        = element_line(linewidth = 0.3),
+    axis.ticks.length = unit(1.5, "mm"),
+    legend.title      = element_text(size = 8, face = "bold"),
+    legend.text       = element_text(size = 7),
+    plot.margin       = margin(3, 3, 3, 3)
+  )
+
+#Bar plot function
+Extent_Bar <- function(df, x_label){
+  ggplot(df, aes(x = reorder(Species, Proportion), y = Proportion,
+                 fill = Species == "Total")) +
+    geom_col(width = 0.8) +
+    scale_fill_manual(values = c("FALSE" = "#91B3B6", "TRUE" = "#6F1D1B")) +
+    scale_y_continuous(
+      name = "Suitable habitat (%)",
+      expand = expansion(mult = c(0, 0.05)),
+      sec.axis = sec_axis(~ . * Overall_Extent / 100,
+                          name = bquote("Suitable habitat area ("*km^2*")"))
+    ) +
+    labs(x = x_label) +
+    base_theme +
+    theme(legend.position = "none",
+          axis.ticks.x = element_blank())
+}
+
+Extent_Plot      <- Extent_Bar(Extent, "Taxa")
+Func_Extent_Plot <- Extent_Bar(Func_Extent, "Morphological group")
+
+#Palette for the morphological diversity map
+morph_fill <- scale_fill_viridis_d(option = "rocket", direction = 1, begin = 0.1, end = 0.9,
+                                   na.value = NA, na.translate = FALSE,
+                                   name = "Morphological\ndiversity")
+#Palette for the richness map
+rich_fill  <- scale_fill_viridis_d(direction = 1, na.value = NA, na.translate = FALSE,
+                                   name = "Richness")
+
+#Map function
+Kelp_Map <- function(r, fill_scale){
+  ggplot() +
+    geom_raster(data = as.factor(r), aes(x = x, y = y, fill = sum)) +
+    fill_scale +
+    geom_sf(data = BC_Coast, color = "#878c8c", fill = "#e5e5e5", linewidth = 0.2) +
+    coord_sf(xlim = c(1000000, 1300000), ylim = c(200000, 665000), expand = FALSE) +
+    annotation_scale(location = "bl", width_hint = 0.4, height = unit(1.5, "mm"),
+                     text_cex = 0.6, line_width = 0.3) +
+    annotation_north_arrow(location = "bl", which_north = "true",
+                           height = unit(0.8, "cm"), width = unit(0.8, "cm"),
+                           pad_x = unit(0.1, "in"), pad_y = unit(0.2, "in"),
+                           style = north_arrow_fancy_orienteering(text_size = 6)) +
+    base_theme +
+    theme(legend.position = "inside",
+          legend.position.inside = c(0.98, 0.98),
+          legend.justification = c("right", "top"),
+          legend.key.size = unit(0.35, "cm"),
+          legend.title = element_text(size = 7, face = "bold"),
+          legend.text = element_text(size = 6.5),
+          legend.background = element_blank(),
+          panel.background = element_rect(fill = "#878c8c"),
+          axis.title = element_blank())
+}
+
+Richness_Map <- Kelp_Map(Richness, rich_fill)
+Morph_Map    <- Kelp_Map(Morph, morph_fill)
+
+#Combine: bars on top, maps below
+Extent_Map_Plot <- plot_grid(Extent_Plot, Func_Extent_Plot, Richness_Map, Morph_Map,
+                             nrow = 2, labels = "auto", label_size = 10,
+                             label_fontface = "bold", rel_heights = c(1, 2.1))
+
+ggsave2("./Plots/Final_Figures/Extent_Map_Plot.jpeg", plot = Extent_Map_Plot,
+        height = 200, width = 180, units = "mm", dpi = 300)
+```
+
+# Create Figure 3
+```{r}
+#Read in the RI dataset for each species 
+AM_RI <- read.csv("./Generated_Data/RI_datasets/AM_RI.csv")
+CO_RI <- read.csv("./Generated_Data/RI_datasets/CO_RI.csv")
+NFAC_RI <- read.csv("./Generated_Data/RI_datasets/NFAC_RI.csv")
+NT_RI <- read.csv("./Generated_Data/RI_datasets/NT_RI.csv")
+PL_RI <- read.csv("./Generated_Data/RI_datasets/PL_RI.csv")
+PT_RI <- read.csv("./Generated_Data/RI_datasets/PT_RI.csv")
+SA_RI <- read.csv("./Generated_Data/RI_datasets/SA_RI.csv")
+SLHN_RI <- read.csv("./Generated_Data/RI_datasets/SLHN_RI.csv")
+
+#Add a species column to each and combine
+AM_RI$Species <- "AM"
+CO_RI$Species <- "CO"
+NFAC_RI$Species <- "NFAC"
+NT_RI$Species <- "NT"
+PL_RI$Species <- "PL"
+PT_RI$Species <- "PT"
+SA_RI$Species <- "SA"
+SLHN_RI$Species <- "SLHN"
+
+#Bind the data together
+RI_data <- rbind(AM_RI, CO_RI, NFAC_RI, NT_RI, PL_RI, PT_RI, SA_RI, SLHN_RI) %>% dplyr::select(var, type, Mean, Num, Species)
+
+#Create the column for predictor class
+unique(RI_data$var)
+RI_data$var_type <- "None"
+for (i in 1:nrow(RI_data)){
+  if (RI_data$var[i] == "aspect" | RI_data$var[i] == "slope"){
+    RI_data$var_type[i] <- "Light/\nBathymetric"
+  }
+  if (RI_data$var[i] == "cbmax" | RI_data$var[i] == "csmax"){
+    RI_data$var_type[i] <- "Current/\nExposure"
+  }
+  if (RI_data$var[i] == "d2rock"){
+    RI_data$var_type[i] <- "Substrate"
+  }
+  if (RI_data$var[i] == "rock"){
+    RI_data$var_type[i] <- "Substrate"
+  }
+  if (RI_data$var[i] == "exp"){
+    RI_data$var_type[i] <- "Current/\nExposure"
+  }
+  if (RI_data$var[i] == "swdownmean"){
+    RI_data$var_type[i] <- "Light/\nBathymetric"
+  }
+  if (RI_data$var[i] == "nbmean" | RI_data$var[i] == "nbmin" | RI_data$var[i] == "nsmin" | RI_data$var[i] == "nsmean"){
+    RI_data$var_type[i] <- "Nutrient"
+  }
+  if (RI_data$var[i] == "sbmean" | RI_data$var[i] == "sbmin" | RI_data$var[i] == "ssmin" | RI_data$var[i] == "ssmean"){
+    RI_data$var_type[i] <- "Salinity"
+  }
+  if (RI_data$var[i] == "tbmean" | RI_data$var[i] == "tbmin" | RI_data$var[i] == "tsmin" | RI_data$var[i] == "tsmean" | RI_data$var[i] == "tsmax" | RI_data$var[i] == "tbmax"){
+    RI_data$var_type[i] <- "Temperature"
+  }
+}
+
+#Calculate percent importance
+RI_data$Perc_Imp <- RI_data$Mean*(RI_data$Num/50)
+
+
+#Calculate the percent importance of predictors by species 
+RI_species_percent_importance <- RI_data %>% group_by(Species, var_type, var) %>% dplyr::summarise(Mean_Imp = mean(Perc_Imp)) %>% ungroup() %>% group_by(Species, var_type) %>% dplyr::summarise(Perc_Imp_Unscaled = sum(Mean_Imp)) %>% ungroup() %>% group_by(Species) %>% dplyr::mutate(Tot_Perc_Imp = sum(Perc_Imp_Unscaled))
+RI_species_percent_importance$Perc_Imp <- RI_species_percent_importance$Perc_Imp_Unscaled/RI_species_percent_importance$Tot_Perc_Imp*100
+#Turn columns into factors 
+RI_species_percent_importance$Species <- as.factor(RI_species_percent_importance$Species)
+RI_species_percent_importance$var_type <- as.factor(RI_species_percent_importance$var_type)
+#Sum percent importance by predictor class
+RI_species_percent_importance <- RI_species_percent_importance %>% group_by(var_type) %>% dplyr::mutate(Overall = sum(Perc_Imp))
+
+#This requires code for figure 2 to be ran previously 
+RI_species_final_data <- merge(RI_species_percent_importance, Extent, by = "Species")
+
+#Set figure base theme
+base_theme <- theme_classic(base_size = 8) +
+  theme(
+    axis.text         = element_text(colour = "black", size = 7),
+    axis.title        = element_text(size = 9),
+    axis.line         = element_line(linewidth = 0.3),
+    axis.ticks        = element_line(linewidth = 0.3),
+    axis.ticks.length = unit(1.5, "mm"),
+    legend.title      = element_text(size = 8, face = "bold"),
+    legend.text       = element_text(size = 7),
+    plot.margin       = margin(3, 3, 3, 3)
+  )
+
+#Blue -> yellow -> red palette (red matches the "Total" bar colour in the extent figure)
+heat_cols   <- rev(RColorBrewer::brewer.pal(9, "RdYlBu"))
+heat_limits <- c(0, 60)
+
+#Order the axes in the data itself so tiles and labels always agree
+plot_data <- RI_species_final_data %>%
+  mutate(var_type = reorder(var_type, -Overall),
+         Species  = reorder(Species, Proportion))
+
+#Choose black or white label text based on the luminance of each tile's colour
+tile_cols <- col_numeric(heat_cols, domain = heat_limits)(plot_data$Perc_Imp)
+lum <- apply(grDevices::col2rgb(tile_cols), 2,
+             function(x) (0.299 * x[1] + 0.587 * x[2] + 0.114 * x[3]) / 255)
+plot_data$label_col <- ifelse(lum > 0.6, "black", "white")
+
+#Create the plot
+PI_species_plot <- ggplot(plot_data, aes(x = var_type, y = Species)) +
+  geom_tile(aes(fill = Perc_Imp), color = "white", linewidth = 0.6) +
+  geom_text(aes(label = sprintf("%.1f", Perc_Imp), colour = label_col), size = 2.5) +
+  scale_colour_identity() +
+  scale_fill_gradientn(colours = heat_cols, limits = heat_limits,
+                       name = "Percent\ncontribution",
+                       guide = guide_colourbar(barheight = unit(25, "mm"),
+                                               barwidth = unit(3, "mm"),
+                                               ticks.colour = "black",
+                                               ticks.linewidth = 0.3)) +
+  scale_x_discrete(expand = c(0, 0)) +
+  scale_y_discrete(expand = c(0, 0)) +
+  labs(x = "Predictor class (total percent contribution)",
+       y = "Taxa (suitable habitat area)") +
+  base_theme +
+  theme(axis.text.x = element_text(angle = 45, hjust = 1),
+        axis.line = element_blank(),
+        axis.ticks = element_blank())
+#View
+PI_species_plot
+#Save
+ggsave2("./Plots/Final_Figures/PI_Species_Plot.jpeg", plot = PI_species_plot,
+        height = 100, width = 140, units = "mm", dpi = 300)
+```
+
+# Figure four is created in the script for the diversity analysis (Community_Analysis_Final.Rmd)

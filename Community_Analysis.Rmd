@@ -1,0 +1,1443 @@
+---
+title: "Community_Analysis"
+author: "Matt Csordas"
+date: "2024-10-18"
+output:
+    html_document:
+    toc: yes
+    toc_depth: 5
+    toc_float: yes
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+```
+
+# Load the required packages
+```{r}
+library(tidyverse)
+library(ggplot2)
+library(cowplot)
+library(sf)
+library(terra)
+library(stringr)
+library(foreign)
+library(rpart)
+library(pROC)
+library(corrplot)
+library(blockCV)
+library(gbm)
+library(dismo)
+library(tidyterra)
+library(ggspatial)
+library(MuMIn)
+library(car)
+library(mop)
+library(relaimpo)
+library(foreach)
+library(doParallel)
+library(CAST)
+library(mboost)
+library(caret)
+library(viridis)
+library(fitdistrplus)
+library(DHARMa)
+library(vegan)
+library(glmmTMB)
+library(minpack.lm)
+library(mgcv)
+library(splines)
+library(ggeffects)
+library(ordinal)
+library(nnet)
+library(generalhoslem)
+library(car)
+library(DescTools)
+library(patchwork)
+library(performance)
+library(sdmTMB)
+```
+
+# Functions to be used for plotting spatial model outputs
+```{r}
+#Function to create map of a continuous spatial raster layer overlayed onto the BC Map
+RC_Map <- function(RC_Layer, Legend_Label, layername, BC){
+  RC_Plot <- ggplot(BC) + geom_sf() + geom_raster(data = RC_Layer, mapping = aes(x = x, y=y, fill = .data[[layername]])) + coord_sf(crs = st_crs(3005)) + geom_sf() + annotation_scale(location = "bl", width_hint = 0.5) + annotation_north_arrow(location = "bl", which_north = "true", pad_x = unit(0.01, "in"), pad_y = unit(0.25, "in"), style = north_arrow_fancy_orienteering) + theme_cowplot() + xlim(c(1000000, 1300000)) + ylim(c(200000, 665000)) + scale_fill_continuous(type = "viridis", na.value = NA, name = Legend_Label , limits = c(round(minmax(RC_Layer)[1], digits = 2),round(minmax(RC_Layer)[2], digits = 2)), breaks = c(round(minmax(RC_Layer)[1], digits = 2), round((minmax(RC_Layer)[1]+0.25*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1])), digits = 2),round((minmax(RC_Layer)[1]+0.5*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1])), digits = 2),round((minmax(RC_Layer)[1]+0.75*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1])), digits = 2), round(minmax(RC_Layer)[2], digits = 2)), labels = c(as.character(round(minmax(RC_Layer)[1], digits = 2)), as.character(round(minmax(RC_Layer)[1]+0.25*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1]), digits = 2)),as.character(round(minmax(RC_Layer)[1]+0.5*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1]), digits = 2)),as.character(round(minmax(RC_Layer)[1]+0.75*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1]), digits = 2)), as.character(round(minmax(RC_Layer)[2], digits = 2)))) + xlab(element_blank()) + ylab(element_blank()) + theme(legend.position = c(1,1), legend.title=element_text(size=11), legend.text = element_text(size=10), legend.text.align = 0, legend.title.align = 0, legend.justification = c("right","top"), legend.box.just = "right") + theme(panel.background = element_rect(fill = "#878c8c"))
+  return(RC_Plot)
+}
+
+#Function to create map of a continuous spatial raster layer overlayed onto the BC Map, raster in front
+RC_Map_2 <- function(RC_Layer, Legend_Label, layername, BC){
+  RC_Plot <- ggplot(BC) + geom_sf() + geom_raster(data = RC_Layer, mapping = aes(x = x, y=y, fill = .data[[layername]])) + coord_sf(crs = st_crs(3005)) + annotation_scale(location = "bl", width_hint = 0.5) + annotation_north_arrow(location = "bl", which_north = "true", pad_x = unit(0.01, "in"), pad_y = unit(0.25, "in"), style = north_arrow_fancy_orienteering) + theme_cowplot() + xlim(c(1000000, 1300000)) + ylim(c(200000, 665000)) + scale_fill_continuous(type = "viridis", na.value = NA, name = Legend_Label , limits = c(round(minmax(RC_Layer)[1], digits = 2),round(minmax(RC_Layer)[2], digits = 2)), breaks = c(round(minmax(RC_Layer)[1], digits = 2), round((minmax(RC_Layer)[1]+0.25*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1])), digits = 2),round((minmax(RC_Layer)[1]+0.5*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1])), digits = 2),round((minmax(RC_Layer)[1]+0.75*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1])), digits = 2), round(minmax(RC_Layer)[2], digits = 2)), labels = c(as.character(round(minmax(RC_Layer)[1], digits = 2)), as.character(round(minmax(RC_Layer)[1]+0.25*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1]), digits = 2)),as.character(round(minmax(RC_Layer)[1]+0.5*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1]), digits = 2)),as.character(round(minmax(RC_Layer)[1]+0.75*(minmax(RC_Layer)[2]-minmax(RC_Layer)[1]), digits = 2)), as.character(round(minmax(RC_Layer)[2], digits = 2)))) + xlab(element_blank()) + ylab(element_blank()) + theme(legend.position = c(1,1), legend.title=element_text(size=11), legend.text = element_text(size=10), legend.text.align = 0, legend.title.align = 0, legend.justification = c("right","top"), legend.box.just = "right") + theme(panel.background = element_rect(fill = "#878c8c"))
+  return(RC_Plot)
+}
+
+#Function to create a map of a discrete (2-value) raster layer overlayed onto the BC Map
+RD_Map <- function(RD_Layer, Legend_Label, BC){
+  RD_Plot <- ggplot(BC) + geom_sf() + geom_raster(data = RD_Layer, mapping = aes(x = x, y=y, fill = mean)) + coord_sf(crs = st_crs(3005)) + annotation_scale(location = "bl", width_hint = 0.5) + annotation_north_arrow(location = "bl", which_north = "true", pad_x = unit(0.01, "in"), pad_y = unit(0.25, "in"), style = north_arrow_fancy_orienteering) + theme_cowplot() + xlim(c(1000000, 1290000)) + ylim(c(235000, 655000))+ scale_fill_manual(values = c(NA,"red"), na.value = NA, name = element_blank(), labels = c(Legend_Label,""), na.translate = F) + xlab(element_blank()) + ylab(element_blank()) + theme(legend.position = c(0.6,0.9), legend.title=element_text(size=11), legend.text = element_text(size=10), legend.text.align = 0, legend.title.align = 0) + theme(panel.background = element_rect(fill = "#878c8c"))
+  return(RD_Plot)
+}
+
+#Function to plot points
+Point_Map <- function(BC, Kelp_Points){
+  #Separate kelp points into presence and absence so I can overlay them on top of one another in the order I want on the plot
+  Kelp_df <- st_as_sf(Kelp_Points) %>% dplyr::mutate(x = sf::st_coordinates(.)[,1], y = sf::st_coordinates(.)[,2]) %>% st_drop_geometry()
+
+  #Create the map
+  Map_Plot <- ggplot() + geom_sf(data = BC) + geom_point(data = Kelp_df, aes(x=x, y=y), color = "#55C667FF") + coord_sf(crs = st_crs(3005)) + xlim(c(1000000, 1280000)) + ylim(c(245000, 650000)) + annotation_scale(location = "bl", width_hint = 0.5) + annotation_north_arrow(location = "bl", which_north = "true", pad_x = unit(0.01, "in"), pad_y = unit(0.25, "in"), style = north_arrow_fancy_orienteering) + theme_cowplot() + theme(legend.position = c(0.4,0.9), legend.title=element_text(size=11), legend.text = element_text(size=10), legend.text.align = 0, legend.title.align = 0, axis.title = element_blank()) + theme(panel.background = element_rect(fill = "#878c8c"))
+  
+  return(Map_Plot)
+}
+```
+
+# Function for plotting scatters of points with a fitted line
+```{r}
+Scatter_Plot <- function(Points, x_title, y_title){
+  ScatterPlot <- ggplot() + geom_point(data = Points, aes(x = Points[,2], y = Points[,1]), color = "maroon") + theme_cowplot() + guides(x.sec = "axis", y.sec = "axis")+ theme(axis.line.y.left = element_line(size = 0.75, color = "black"), axis.line.y.right = element_line(size = 0.75, color = "black"), axis.line.x.top = element_line(size = 0.75, color = "black"), axis.line.x.bottom = element_line(size = 0.75, color = "black"),axis.ticks.x.top = element_blank(), axis.ticks.y.right = element_blank(), axis.text.x.top = element_blank(), axis.text.y.right = element_blank()) + xlab(x_title) + ylab(y_title) + geom_smooth(aes(x = Points[,2], y = Points[,1]), data = Points, method = "lm")
+  return(ScatterPlot)
+}
+```
+
+# Read in required layers/data 
+```{r}
+#Load Environmental layers
+Enviro_Layers <- terra::rast("./Processed_Enviro_Data/Enviro_Layers.tif") %>% dplyr::select(-tsmean, -nsmean, -csmax, -sbmean, -tbmean, -depth)
+#Load the Salish Sea Mask
+SS_Mask <- terra::vect("./Salish_Sea_Mask/SS_Mask.shp") %>% terra::project(crs(Enviro_Layers))
+#Load all of the transects
+Survey_Transects <- terra::vect("./Survey_Locations/Transect_Lines.shp") %>% terra::project(crs(SS_Mask)) %>% terra::mask(SS_Mask)
+#Load the land shapefile
+BC_Coast <- terra::vect("./Coastline/GSHHS_f_L1.shp") %>% terra::project(crs(Enviro_Layers)) %>% terra::mask(SS_Mask)
+
+#Load all of the previously generated kelp presence rasters
+AM_Pres <- terra::rast("./Kelp_Presence/AM_Presence_Raster.tif")
+CO_Pres <- terra::rast("./Kelp_Presence/CO_Presence_Raster.tif")
+NFAC_Pres <- terra::rast("./Kelp_Presence/NFAC_Presence_Raster.tif")
+NT_Pres <- terra::rast("./Kelp_Presence/NT_Presence_Raster.tif")
+PL_Pres <- terra::rast("./Kelp_Presence/PL_Presence_Raster.tif")
+PT_Pres <- terra::rast("./Kelp_Presence/PT_Presence_Raster.tif")
+SA_Pres <- terra::rast("./Kelp_Presence/SA_Presence_Raster.tif")
+SLHN_Pres <- terra::rast("./Kelp_Presence/SLHN_Presence_Raster.tif")
+#Load in presence rasters for species that weren't modelled 
+CY_Pres <- terra::rast("./Kelp_Presence/CY_Presence_Raster.tif")
+DN_Pres <- terra::rast("./Kelp_Presence/DN_Presence_Raster.tif")
+EG_Pres <- terra::rast("./Kelp_Presence/EG_Presence_Raster.tif")
+HE_Pres <- terra::rast("./Kelp_Presence/HE_Presence_Raster.tif")
+LO_Pres <- terra::rast("./Kelp_Presence/LO_Presence_Raster.tif")
+LT_Pres <- terra::rast("./Kelp_Presence/LT_Presence_Raster.tif")
+MA_Pres <- terra::rast("./Kelp_Presence/MA_Presence_Raster.tif")
+
+#Read in all of the predicted distributions
+NT_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/NT_Binary_Predictions.tif")
+SLHN_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/SLHN_Binary_Predictions.tif")
+NFAC_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/NFAC_Binary_Predictions.tif")
+AM_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/AM_Binary_Predictions.tif")
+CO_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/CO_Binary_Predictions.tif")
+PL_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/PL_Binary_Predictions.tif")
+PT_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/PT_Binary_Predictions.tif")
+SA_BP <- terra::rast("./Processed_Kelp_Layers/Binary_Predictions/SA_Binary_Predictions.tif")
+```
+
+# Create layers for observed and predicted richness and morphological diversity
+```{r}
+######
+#Richness
+######
+
+#Create a stack of observed species
+Obs_Rich_Stack <- terra::rast(list(NT_Pres, SLHN_Pres, NFAC_Pres, AM_Pres, CO_Pres, PL_Pres, PT_Pres))
+#Clip to cells touching the actual survey lines
+Obs_Rich_Stack_Mask <- terra::mask(Obs_Rich_Stack, Survey_Transects, touches = TRUE)
+
+#Create a version including all of the species surveyed (even those without enough records to be modeled)
+Obs_Rich_Stack_All <- terra::rast(list(NT_Pres, SLHN_Pres, NFAC_Pres, AM_Pres, CO_Pres, PL_Pres, PT_Pres, CY_Pres, DN_Pres, EG_Pres, HE_Pres, LO_Pres, LT_Pres, MA_Pres))
+#Clip to cells touching the actual surveys
+Obs_Rich_Stack_All_Mask <- terra::mask(Obs_Rich_Stack_All, Survey_Transects, touches = TRUE)
+
+#Create a stack of predicted distributions
+Pred_Rich_Stack <- terra::rast(list(NT_BP, SLHN_BP, NFAC_BP, AM_BP, CO_BP, PL_BP, PT_BP))
+#Clip to those touching the actual surveys
+Pred_Rich_Stack_Mask <- terra::mask(Pred_Rich_Stack, Survey_Transects, touches = TRUE)
+
+######
+#Morphological Diversity
+######
+
+#Create a raster layer for each morphological grouping
+#Create a layer for each grouping: canopy forming, stipitate, prostrate, and weedy
+Can_Pres <- NT_Pres
+Stip_Pres <- PT_Pres
+Pros_Pres <- terra::mosaic(AM_Pres, CO_Pres, NFAC_Pres, PL_Pres, SLHN_Pres, fun = "max")
+#Turn this into a stack
+Obs_Morph_Stack <- terra::rast(list(Can_Pres, Stip_Pres, Pros_Pres))
+#Clip to cells touching the actual surveys
+Obs_Morph_Stack_Mask <- terra::mask(Obs_Morph_Stack, Survey_Transects, touches = TRUE)
+
+#Create a version including all of the species surveyed (even those without enough records to be modeled)
+#Create a layer for each grouping: canopy forming, stipitate, prostrate, and weedy
+Can_Pres_All <- terra::mosaic(NT_Pres, EG_Pres, MA_Pres, fun = "max")
+Stip_Pres_All <- terra::mosaic(PT_Pres, LT_Pres, LO_Pres, fun = "max")
+Pros_Pres_All <- terra::mosaic(AM_Pres, CO_Pres, CY_Pres, DN_Pres, HE_Pres, NFAC_Pres, PL_Pres, SLHN_Pres, fun = "max")
+#Turn this into a stack
+Obs_Morph_Stack_All <- terra::rast(list(Can_Pres_All, Stip_Pres_All, Pros_Pres_All))
+#Clip to those touching the actual surveys
+Obs_Morph_Stack_All_Mask <- terra::mask(Obs_Morph_Stack_All, Survey_Transects, touches = TRUE)
+
+#Using predicted distributions
+#Create a layer for each grouping: canopy forming, stipitate, prostrate, and weedy
+Can_BP <- NT_BP
+Stip_BP <- PT_BP
+Pros_BP <- terra::mosaic(AM_BP, CO_BP, NFAC_BP, PL_BP, SLHN_BP, fun = "max")
+#Combine the raster layers into one representing species richness
+Pred_Morph_Stack <- terra::rast(list(Can_BP, Stip_BP, Pros_BP))
+#Clip to those touching the actual surveys
+Pred_Morph_Stack_Mask <- terra::mask(Pred_Morph_Stack, Survey_Transects, touches = TRUE)
+
+#Create layers of observed and predicted richness and morphological diversity using the previously created stacks
+Obs_Rich <- sum(Obs_Rich_Stack_Mask, na.rm = TRUE)
+Obs_Rich_All <- sum(Obs_Rich_Stack_All_Mask, na.rm = TRUE)
+Pred_Rich <- sum(Pred_Rich_Stack, na.rm = TRUE)
+Obs_Morph <- sum(Obs_Morph_Stack_Mask, na.rm = TRUE)
+Obs_Morph_All <- sum(Obs_Morph_Stack_All_Mask, na.rm = TRUE)
+Pred_Morph <- sum(Pred_Morph_Stack, na.rm = TRUE)
+
+#Save these layers
+terra::writeRaster(Pred_Rich, 
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Predicted_Richness.tif", 
+                   overwrite = TRUE)
+terra::writeRaster(Obs_Rich, 
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Richness.tif", 
+                   overwrite = TRUE)
+terra::writeRaster(Obs_Rich_All, 
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Richness_All.tif", 
+                   overwrite = TRUE)
+terra::writeRaster(Pred_Morph,
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Predicted_Morphological_Diversity.tif", 
+                   overwrite = TRUE)
+terra::writeRaster(Obs_Morph, 
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Morphological_Diversity.tif",
+                   overwrite = TRUE)
+terra::writeRaster(Obs_Morph_All, 
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Morphological_Diversity_All.tif", 
+                   overwrite = TRUE)
+gc()
+```
+
+# Assess the relationship between observed and predicted metrics across scales
+
+## Find the "best" scale
+```{r}
+#Set up a dataframes to hold difference values
+Rich_difference <- data.frame(seq(1:1:1000))
+Rich_correlation <- data.frame(seq(1:1:1000))
+Morph_difference <- data.frame(seq(1:1:1000))
+Morph_correlation <- data.frame(seq(1:1:1000))
+
+for (i in 1:1000){
+  #Scale up the Predicted and Observed Stacks
+  #Richness
+  Pred_Rich_Stack_Ag <- terra::aggregate(Pred_Rich_Stack_Mask, fact = i, fun = "max", na.rm = TRUE) 
+  Obs_Rich_Stack_Ag <- terra::aggregate(Obs_Rich_Stack_Mask, fact = i, fun = "max", na.rm = TRUE) %>%
+    terra::resample(Pred_Rich_Stack_Ag, method ="max")
+  #Morphological Diversity
+  Pred_Morph_Stack_Ag <- terra::aggregate(Pred_Morph_Stack_Mask, fact = i, fun = "max", na.rm = TRUE) 
+  Obs_Morph_Stack_Ag <- terra::aggregate(Obs_Morph_Stack_Mask, fact = i, fun = "max", na.rm = TRUE) %>%
+    terra::resample(Pred_Morph_Stack_Ag, method ="max")
+  
+  #Combine each into a predicted and observed richness layer
+  Predicted_Rich <- sum(Pred_Rich_Stack_Ag , na.rm = TRUE)
+  Observed_Rich <- sum(Obs_Rich_Stack_Ag, na.rm = TRUE)
+  #Combine each into a predicted and observed morphological diversity layer
+  Predicted_Morph <- sum(Pred_Morph_Stack_Ag , na.rm = TRUE)
+  Observed_Morph <- sum(Obs_Morph_Stack_Ag, na.rm = TRUE)
+  
+  #Combine them into an overall richness layer
+  Overall_Rich <- c(Predicted_Rich, Observed_Rich)
+  names(Overall_Rich) <- c("Predicted_Rich", "Observed_Rich")
+  #Combine them into an overall morphological diversity layer
+  Overall_Morph <- c(Predicted_Morph, Observed_Morph)
+  names(Overall_Morph) <- c("Predicted_Morph", "Observed_Morph")
+  
+  #Calculate the difference between the two
+  #Richness
+  Rich_diff_df <- terra::as.data.frame(Overall_Rich) %>% na.omit()
+  Rich_diff_df$Rich_diff <- abs(Rich_diff_df$Predicted_Rich - Rich_diff_df$Observed_Rich)
+  #Morphological Diversity
+  Morph_diff_df <- terra::as.data.frame(Overall_Morph) %>% na.omit()
+  Morph_diff_df$Morph_diff <- abs(Morph_diff_df$Predicted_Morph - Morph_diff_df$Observed_Morph)
+  
+  #Richness
+  #Calculate the average difference between the two values
+  Avg_Rich_diff<- mean(Rich_diff_df$Rich_diff)
+  #Add this value to the list
+  Rich_difference[i,] <- Avg_Rich_diff
+  Rich_correlation[i,] <- corr(data.frame(Rich_diff_df$Predicted_Rich, Rich_diff_df$Observed_Rich))
+  
+  #Morphological Diversity
+  #Calculate the average difference between the two values
+  Avg_Morph_diff<- mean(Morph_diff_df$Morph_diff)
+  #Add this value to the list
+  Morph_difference[i,] <- Avg_Morph_diff
+  Morph_correlation[i,] <- corr(data.frame(Morph_diff_df$Predicted_Morph, Morph_diff_df$Observed_Morph))
+}
+
+#Post loop processing for richness
+
+#Add a column for scale to the dataframes
+Rich_difference$Scale <- seq(from = 90, to = 90000, by=90)
+Rich_correlation$Scale <- seq(from = 90, to = 90000, by=90)
+#Plot the relationships between scale and richness difference/correlation
+plot((Rich_difference$Scale), (Rich_difference$seq.1.1.1000.))
+plot(Rich_correlation$Scale, Rich_correlation$seq.1.1.1000.)
+
+#Fit an asymptotic exponential decay model to the Richness difference data 
+Rich_decay_model <- nlsLM(seq.1.1.1000. ~ a * exp(-b * Scale) + c,
+                data = Rich_difference,
+                start = list(a = 1.5, b = 0.0003, c = 1.3))
+#Model summary
+summary(Rich_decay_model)
+
+#Create a plot showing the asymptote
+Rich_diff_plot <- ggplot() + 
+  geom_point(data = Rich_difference, aes(x = Scale, y = seq.1.1.1000.)) +
+  geom_hline(yintercept = coef(Rich_decay_model)["c"]) +
+  theme_cowplot()
+#Print the plot
+Rich_diff_plot
+
+#Determine the finest scale at which the average richness difference is below this asymptote 
+#Trim to the considered values - based on how close observed and predicted metrics were
+Rich_difference_trim <- Rich_difference %>% dplyr::filter(seq.1.1.1000. < coef(Rich_decay_model)["c"])
+Rich_Optimal_Scale <- min(Rich_difference_trim$Scale)
+#Determine the optimal scaling factor
+Rich_Scaling_factor <- Rich_Optimal_Scale/90
+
+
+#Post loop processing for morphological diversity
+
+#Add a column for scale to the dataframes
+Morph_difference$Scale <- seq(from = 90, to = 90000, by=90)
+Morph_correlation$Scale <- seq(from = 90, to = 90000, by=90)
+#Plot the relationships between scale and morphological diversity difference/correlation
+plot((Morph_difference$Scale), (Morph_difference$seq.1.1.1000.))
+plot(Morph_correlation$Scale, Morph_correlation$seq.1.1.1000.)
+
+#Fit an asymptotic exponential decay model to the Morphological Diversity difference data 
+Morph_decay_model <- nlsLM(seq.1.1.1000. ~ a * exp(-b * Scale) + c,
+                data = Morph_difference,
+                start = list(a = 1.5, b = 0.0003, c = 1.3))
+#Model summary
+summary(Morph_decay_model)
+
+#Create a plot showing the asymptote
+Morph_diff_plot <- ggplot() + 
+  geom_point(data = Morph_difference, aes(x = Scale, y = seq.1.1.1000.)) +
+  geom_hline(yintercept = coef(Morph_decay_model)["c"]) +
+  theme_cowplot()
+#Print the plot
+Morph_diff_plot
+
+#Determine the finest scale at which the average morphological diversity difference is below this asymptote 
+#Trim to the considered values - based on how close observed and predicted metrics were
+Morph_difference_trim <- Morph_difference %>% dplyr::filter(seq.1.1.1000. < coef(Morph_decay_model)["c"])
+Morph_Optimal_Scale <- min(Morph_difference_trim$Scale)
+#Determine the optimal scaling factor
+Morph_Scaling_factor <- Morph_Optimal_Scale/90
+gc()
+```
+
+## Create layers aggregated to the "best" scale
+```{r}
+#Aggregate Species Stacks
+Obs_Rich_Stack_Mask_Ag <- terra::aggregate(Obs_Rich_Stack_Mask, 
+                                           fact = Rich_Scaling_factor, 
+                                           fun = "max", na.rm = TRUE)
+Obs_Rich_Stack_All_Mask_Ag <- terra::aggregate(Obs_Rich_Stack_All_Mask, 
+                                           fact = Rich_Scaling_factor, 
+                                           fun = "max", na.rm = TRUE)
+Pred_Rich_Stack_Ag <- terra::aggregate(Pred_Rich_Stack, 
+                                           fact = Rich_Scaling_factor, 
+                                           fun = "max", na.rm = TRUE)
+#Aggregate Morphological Category Stacks
+Obs_Morph_Stack_Mask_Ag <- terra::aggregate(Obs_Morph_Stack_Mask, 
+                                           fact = Morph_Scaling_factor, 
+                                           fun = "max", na.rm = TRUE)
+Obs_Morph_Stack_All_Mask_Ag <- terra::aggregate(Obs_Morph_Stack_All_Mask, 
+                                           fact = Morph_Scaling_factor, 
+                                           fun = "max", na.rm = TRUE)
+Pred_Morph_Stack_Ag <- terra::aggregate(Pred_Morph_Stack, 
+                                           fact = Morph_Scaling_factor, 
+                                           fun = "max", na.rm = TRUE)
+
+#Create the aggregated layers of richness and morphological diversity 
+Obs_Rich_Ag <- sum(Obs_Rich_Stack_Mask_Ag, na.rm = TRUE)
+Obs_Rich_All_Ag <- sum(Obs_Rich_Stack_All_Mask_Ag, na.rm = TRUE)
+Pred_Rich_Ag <- sum(Pred_Rich_Stack_Ag, na.rm = TRUE)
+Obs_Morph_Ag <- sum(Obs_Morph_Stack_Mask_Ag, na.rm = TRUE)
+Obs_Morph_All_Ag <- sum(Obs_Morph_Stack_All_Mask_Ag, na.rm = TRUE)
+Pred_Morph_Ag <- sum(Pred_Morph_Stack_Ag, na.rm = TRUE)
+
+#Save these layers
+terra::writeRaster(Pred_Rich_Ag, "./Processed_Kelp_Layers/Diversity_Summaries/Predicted_Richness_Ag.tif", overwrite = TRUE)
+terra::writeRaster(Obs_Rich_Ag, "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Richness_Ag.tif", overwrite = TRUE)
+terra::writeRaster(Obs_Rich_All_Ag, "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Richness_All_Ag.tif", overwrite = TRUE)
+terra::writeRaster(Pred_Morph_Ag,
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Predicted_Morphological_Diversity_Ag.tif", 
+                   overwrite = TRUE)
+terra::writeRaster(Obs_Morph_Ag, 
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Morphological_Diversity_Ag.tif",
+                   overwrite = TRUE)
+terra::writeRaster(Obs_Morph_All_Ag, 
+                   "./Processed_Kelp_Layers/Diversity_Summaries/Observed_Morphological_Diversity_All_Ag.tif", 
+                   overwrite = TRUE)
+gc()
+```
+
+## Map all of these layers 
+```{r}
+#At the scale of the models
+
+#Richness
+#Predicted
+Predicted_Richness_Plot <- RC_Map(Pred_Rich, "Predicted \nRichness", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Predicted_Richness_Map.jpeg", plot = Predicted_Richness_Plot, scale = 1, height = 200, width = 140, units = "mm")
+#Observed
+Observed_Richness_Plot <- RC_Map(Obs_Rich, "Observed \nRichness", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Richness_Map.jpeg", plot = Observed_Richness_Plot, scale = 1, height = 200, width = 140, units = "mm")
+#All Observed
+Observed_Richness_All_Plot <- RC_Map(Obs_Rich_All, "All \nObserved \nRichness", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Richness_All_Map.jpeg", plot = Observed_Richness_All_Plot, scale = 1, height = 200, width = 140, units = "mm")
+
+#Morphological Diversity
+#Predicted
+Predicted_Morph_Plot <- RC_Map(Pred_Morph, "Predicted \nMorphological \nDiversity", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Predicted_Morph_Map.jpeg", plot = Predicted_Morph_Plot, scale = 1, height = 200, width = 140, units = "mm")
+#Observed
+Observed_Morph_Plot <- RC_Map(Obs_Morph, "Observed \nMorphological \nDiversity", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Morph_Map.jpeg", plot = Observed_Morph_Plot, scale = 1, height = 200, width = 140, units = "mm")
+#All Observed
+Observed_Morph_All_Plot <- RC_Map(Obs_Morph_All, "All \nObserved \nMorphological \nDiversity", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Morph_All_Map.jpeg", plot = Observed_Morph_All_Plot, scale = 1, height = 200, width = 140, units = "mm")
+
+#Aggregated
+
+#Richness
+#Predicted
+Predicted_Richness_Plot_Ag <- RC_Map(Pred_Rich_Ag, "Predicted \nRichness", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Predicted_Richness_Ag_Map.jpeg", plot = Predicted_Richness_Plot_Ag, scale = 1, height = 200, width = 140, units = "mm")
+#Observed
+Observed_Richness_Plot_Ag <- RC_Map(Obs_Rich_Ag, "Observed \nRichness", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Richness_Ag_Map.jpeg", plot = Observed_Richness_Plot_Ag, scale = 1, height = 200, width = 140, units = "mm")
+#All Observed
+Observed_Richness_All_Plot_Ag <- RC_Map(Obs_Rich_All_Ag, "All \nObserved \nRichness", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Richness_All_Ag_Map.jpeg", plot = Observed_Richness_All_Plot_Ag, scale = 1, height = 200, width = 140, units = "mm")
+
+#Morphological Diversity
+#Predicted
+Predicted_Morph_Plot_Ag <- RC_Map(Pred_Morph_Ag, "Predicted \nMorphological \nDiversity", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Predicted_Morph_Ag_Map.jpeg", plot = Predicted_Morph_Plot_Ag, scale = 1, height = 200, width = 140, units = "mm")
+#Observed
+Observed_Morph_Plot_Ag <- RC_Map(Obs_Morph_Ag, "Observed \nMorphological \nDiversity", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Morph_Ag_Map.jpeg", plot = Observed_Morph_Plot_Ag, scale = 1, height = 200, width = 140, units = "mm")
+#All Observed
+Observed_Morph_All_Plot_Ag <- RC_Map(Obs_Morph_All_Ag, "All \nObserved \nMorphological \nDiversity", "sum", BC_Coast)
+ggsave2(filename = "./Plots/Diversity_Analysis/Observed_Morph_All_Ag_Map.jpeg", plot = Observed_Morph_All_Plot_Ag, scale = 1, height = 200, width = 140, units = "mm")
+gc()
+```
+
+## Model the the relationship between predicted richness and observed richness
+```{r}
+#At the scale of the models
+
+#Combine richness layers into one
+Overall_Richness <- c(Pred_Rich, Obs_Rich)
+names(Overall_Richness) <- c("Predicted_Richness", "Observed_Richness")
+
+#Turn this layer into a dataframe for plotting
+Richness_df <- terra::as.data.frame(Overall_Richness) %>% na.omit()
+#How correlated are the metrics?
+Richness_corr <- corr(Richness_df)
+
+#Plot predicted vs. observed richness
+Richness_Compare_Plot <- Scatter_Plot(Richness_df, "Observed Richness", "Predicted Richness")
+Richness_Compare_Plot
+ggsave2(filename = "./Plots/Diversity_Analysis/Richness_Compare_Plot.jpeg", plot = Richness_Compare_Plot, scale = 1, height = 150, width = 200, units = "mm")
+
+#Aggregated
+
+#Combine richness layers into one
+Overall_Richness_Ag <- c(Pred_Rich_Ag, Obs_Rich_Ag)
+names(Overall_Richness_Ag) <- c("Predicted_Richness", "Observed_Richness")
+
+#Turn this layer into a dataframe for plotting
+Richness_df_Ag <- terra::as.data.frame(Overall_Richness_Ag) %>% na.omit()
+#How correlated are the metrics?
+Richness_corr_Ag <- corr(Richness_df_Ag)
+
+#Plot predicted vs. observed richness
+Richness_Compare_Plot_Ag <- Scatter_Plot(Richness_df_Ag, "Observed Richness", "Predicted Richness")
+Richness_Compare_Plot_Ag
+ggsave2(filename = "./Plots/Diversity_Analysis/Richness_Compare_Ag_Plot.jpeg", plot = Richness_Compare_Plot_Ag, scale = 1, height = 150, width = 200, units = "mm")
+gc()
+```
+
+## Model the the relationship between predicted and observed morphological diversity
+```{r}
+#At the scale of the models
+
+#Combine morphological diversity layers into one
+Overall_Morph <- c(Pred_Morph, Obs_Morph)
+names(Overall_Morph) <- c("Predicted_Morph", "Observed_Morph")
+
+#Turn this layer into a dataframe for plotting
+Morph_df <- terra::as.data.frame(Overall_Morph) %>% na.omit()
+#How correlated are the metrics?
+Morph_corr <- corr(Morph_df)
+
+#Plot predicted vs. observed morphological diversity
+Morph_Compare_Plot <- Scatter_Plot(Morph_df, "Observed Morph", "Predicted Morph")
+Morph_Compare_Plot
+ggsave2(filename = "./Plots/Diversity_Analysis/Morph_Compare_Plot.jpeg", plot = Morph_Compare_Plot, scale = 1, height = 150, width = 200, units = "mm")
+
+#Aggregated
+
+#Combine morphological diversity layers into one
+Overall_Morph_Ag <- c(Pred_Morph_Ag, Obs_Morph_Ag)
+names(Overall_Morph_Ag) <- c("Predicted_Morph", "Observed_Morph")
+
+#Turn this layer into a dataframe for plotting
+Morph_df_Ag <- terra::as.data.frame(Overall_Morph_Ag) %>% na.omit()
+#How correlated are the metrics?
+Morph_corr_Ag <- corr(Morph_df_Ag)
+
+#Plot predicted vs. observed morphological diversity
+Morph_Compare_Plot_Ag <- Scatter_Plot(Morph_df_Ag, "Observed Morph", "Predicted Morph")
+Morph_Compare_Plot_Ag
+ggsave2(filename = "./Plots/Diversity_Analysis/Morph_Compare_Ag_Plot.jpeg", plot = Morph_Compare_Plot_Ag, scale = 1, height = 150, width = 200, units = "mm")
+gc()
+```
+
+## Assess the relationship between richness and predictor variables
+
+### At the scale of the models
+
+#### Assess the correlation between richness and the predictors
+```{r}
+#Combine the environmental layers with the richness metrics
+Enviro_Pred_Richness <- c(Pred_Rich, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_Richness <- c(Obs_Rich, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_All_Richness <- c(Obs_Rich_All, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+
+#Calculate correlation for all metrics
+ER_Pred_Corr <- cor(Enviro_Pred_Richness)
+ER_Obs_Corr <- cor(Enviro_Obs_Richness)
+ER_Obs_All_Corr <- cor(Enviro_Obs_All_Richness)
+
+#Create the dataframe
+Richness_Corr <- data.frame(rownames(ER_Pred_Corr[2:(nrow(ER_Pred_Corr)),]), ER_Pred_Corr[2:(nrow(ER_Pred_Corr)),1])
+colnames(Richness_Corr) <- c("Predictor", "Predicted Richness")
+Richness_Corr$'Observed Richness' <- ER_Obs_Corr[2:(nrow(ER_Obs_Corr)),1]
+Richness_Corr$'All Observed Richness' <- ER_Obs_All_Corr[2:(nrow(ER_Obs_All_Corr)),1]
+Richness_Corr$Pred_Rich <- Richness_Corr$`Predicted Richness`
+
+#Pivot longer for plotting
+Richness_Corr_Long <- Richness_Corr %>% pivot_longer(cols = 2:4, names_to = "Richness_Type", values_to = "Value")
+Richness_Corr_Long$Reorder <- rep(c(1,2,3), nrow(Richness_Corr_Long)/3)
+
+#Plot the data
+Richness_Corr_plot <- ggplot(Richness_Corr_Long) + 
+  geom_tile(aes(x = reorder(Richness_Type, Reorder), y = reorder(Predictor, Pred_Rich), fill = Value), 
+            color = "white", 
+            linewidth = 1) + 
+  scale_fill_distiller(name = "Pearson\nCorrelation", 
+                       palette = "RdYlBu", 
+                       na.value = "transparent", 
+                       guide = "colourbar", 
+                       limits = c(-0.6, 0.6),
+                       breaks = c(-0.6, -0.3, 0, 0.3, 0.6),
+                       oob = scales::squish) + 
+  xlab("Response Variable") + 
+  ylab("Predictor Variable") + 
+  geom_text(aes(x= Richness_Type, y = Predictor, label = round(Value,3)), 
+            fill = NA, 
+            color = "black", 
+            size = 3.5) + 
+  theme_cowplot() + 
+  theme(axis.text.x = element_text(angle = 0, size = 10, hjust = 0.5), 
+        axis.text.y = element_text(size = 10), 
+        axis.title = element_text(size = 12), 
+        legend.title = element_text(size = 12), 
+        legend.text = element_text(size = 10)) 
+
+Richness_Corr_plot
+ggsave2(filename = "./Plots/Diversity_Analysis/Richness_Corr_Plot.jpeg", plot = Richness_Corr_plot, scale = 1, height = 150, width = 200, units = "mm")
+gc()
+#For richness at this scale the variables over a 0.2 correlation cutoff are rock, cbmax, tsmin, exp, nsmin, tbmin, ssmean, tbmax, d2rock, tsmax
+```
+
+#### Plot how predicted richness changes across predictor ranges
+```{r}
+#Create a function to make a plot of the proportion of sites in predictor bins that are of each level of richness
+Predictor_Hist <- function(name, data, max_value, legend_label, x_label, bin_num){
+  return(ggplot(data, 
+                aes(x = as.numeric(.data[[name]]), 
+                    fill = factor(sum, levels = max_value:0))) +
+           geom_histogram(bins = bin_num, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           labs(x = x_label, y = "Proportion of cells", fill = legend_label) +
+           theme_classic() + 
+           theme(legend.position = "right")
+           )
+} 
+
+#Create a function to show the mean predicted presence of each morphological group across each environmental variable 
+Predictor_Cat_Presence <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = .data[[name]], y = present, colour = group)) +
+            stat_summary_bin(fun = mean, bins = 25, geom = "line", linewidth = 1, show.legend = FALSE) +
+           scale_color_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", colour = group_label) +
+           theme_classic() +
+           theme(legend.position = "none")
+         )
+}
+
+Predictor_Cat_Presence_Disc <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = as.factor(.data[[name]]), y = present, fill = group)) +
+            stat_summary_bin(fun = mean, bins = 25, geom = "col", position = position_dodge(width = 0.7), width = 0.7) +
+           scale_fill_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", fill = group_label) +
+           theme_classic() +
+           theme(legend.position = "right")
+         )
+}
+
+Rich_hist_list <- list(
+  Tsmax_Rich_hist <- Predictor_Hist("tsmax", Enviro_Pred_Richness, 7, "Richness", "Max SST (\u00B0C)", 25),
+  Tsmin_Rich_hist <- Predictor_Hist("tsmin", Enviro_Pred_Richness, 7, "Richness", "Min SST (\u00B0C)", 25),
+  Tbmax_Rich_hist <- Predictor_Hist("tbmax", Enviro_Pred_Richness, 7, "Richness", "Max Bottom Temperature (\u00B0C)", 25),
+  Tbmin_Rich_hist <- Predictor_Hist("tbmin", Enviro_Pred_Richness, 7, "Richness", "Min Bottom Temperature (\u00B0C)", 25),
+  Ssmean_Rich_hist <- Predictor_Hist("ssmean", Enviro_Pred_Richness, 7, "Richness", "Mean Surface Salinity (PSS)", 25),
+  Ssmin_Rich_hist <- Predictor_Hist("ssmin", Enviro_Pred_Richness, 7, "Richness", "Min Surface Salinity (PSS)", 25),
+  Sbmin_Rich_hist <- Predictor_Hist("sbmin", Enviro_Pred_Richness, 7, "Richness", "Min Bottom Salinity (PSS)", 25),
+  Nsmin_Rich_hist <- Predictor_Hist("nsmin", Enviro_Pred_Richness, 7, "Richness", "Min Surface [Nitrate] (\U003BCM)", 25),
+  Nbmin_Rich_hist <- Predictor_Hist("nbmin", Enviro_Pred_Richness, 7, "Richness", "Min Bottom [Nitrate] (\U003BCM)", 25),
+  Nbmean_Rich_hist <- Predictor_Hist("nbmean", Enviro_Pred_Richness, 7, "Richness", "Mean Bottom [Nitrate] (\U003BCM)", 25),
+  Swdownmean_Rich_hist <- Predictor_Hist("swdownmean", Enviro_Pred_Richness, 7, "Richness", "Mean Shortwave Radiation (W/m\u00B2)", 25),
+  Cbmax_Rich_hist <- Predictor_Hist("cbmax", Enviro_Pred_Richness, 7, "Richness", "Max Bottom Current Speed (m/s)", 25),
+  Exp_Rich_hist <- Predictor_Hist("exp", Enviro_Pred_Richness, 7, "Richness", "Relative Exposure Index", 4),
+  Rock_Rich_hist <- ggplot(Enviro_Pred_Richness, 
+                aes(x = as.numeric(rock), 
+                    fill = factor(sum, levels = 7:0))) +
+           geom_histogram(bins = 2, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           scale_y_continuous(breaks = c(0,1)) + 
+           labs(x = "Presence of Rock", y = "Proportion of cells", fill = "Richness") +
+           theme_classic() + 
+           theme(legend.position = "none",
+                 axis.title.y = element_blank()),
+  D2rock_Rich_hist <- Predictor_Hist("d2rock", Enviro_Pred_Richness, 7, "Richness", "Distance to Intertidal Rock (m)", 25),
+  Slope_Rich_hist <- Predictor_Hist("slope", Enviro_Pred_Richness, 7, "Richness", "Slope (\u00B0)", 25),
+  Aspect_Rich_hist <- Predictor_Hist("aspect", Enviro_Pred_Richness, 7, "Richness", "Aspect (\u00B0)", 25)
+)
+
+#Create a plot grid of all of these 
+Rich_hist_plots <- wrap_plots(Rich_hist_list, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Proportion of cells", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Rich_hist_plots_label <- (y_lab | Rich_hist_plots) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Richness_Predictor_Hist_Plots.jpeg", plot = Rich_hist_plots_label, scale = 1, height = 200, width = 210, units = "mm")
+
+
+#Create an environment and richness stack with a column for each species
+Enviro_Pred_Rich_2 <- c(Pred_Rich, NT_BP, PT_BP, AM_BP, PL_BP, CO_BP, NFAC_BP, SLHN_BP, SA_BP, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+colnames(Enviro_Pred_Rich_2)[2:9] <- c("N. luetkeana", "P. californica", "A. marginata", "P. gardneri", 
+                                        "C. costata", "N. fimbriatum/A. clathratum", "S. latissima/H. nigripes", "S. muticum")
+#Create a list of species
+Rich_cats <- c("N. luetkeana", "P. californica", "A. marginata", "P. gardneri", 
+                                        "C. costata", "N. fimbriatum/A. clathratum", "S. latissima/H. nigripes", "S. muticum")
+#Create a color palette for richness plots
+Rich_palette <- c("#6E8B3D", "#996633", "#9BCD31", "#003400", "#663300", "#666666", "#98CC99", "#2596be")
+
+#Create a list of plots of mean predicted presence of morphological groups across different environmental variables
+Rich_cat_pres_list <- list(
+  Tsmax_Cat_Pres <- Predictor_Cat_Presence("tsmax", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Max SST (\u00B0C)", "Species"),
+  Tsmin_Cat_Pres <- Predictor_Cat_Presence("tsmin", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Min SST (\u00B0C)", "Species"),
+  Tbmax_Cat_Pres <- Predictor_Cat_Presence("tbmax", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Max Bottom Temperature (\u00B0C)", "Species"),
+  Tbmin_Cat_Pres <- Predictor_Cat_Presence("tbmin", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Min Bottom Temperature (\u00B0C)", "Species"),
+  Ssmean_Cat_Pres <- Predictor_Cat_Presence("ssmean", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Mean Surface Salinity (PSS)", "Species"),
+  Ssmin_Cat_Pres <- Predictor_Cat_Presence("ssmin", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Min Surface Salinity (PSS)", "Species"),
+  Sbmin_Cat_Pres <- Predictor_Cat_Presence("sbmin", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Min Bottom Salinity (PSS)", "Species"),
+  Nsmin_Cat_Pres <- Predictor_Cat_Presence("nsmin", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Min Surface [Nitrate] (\U003BCM)", "Species"),
+  Nbmean_Cat_Pres <- Predictor_Cat_Presence("nbmean", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Mean Bottom [Nitrate] (\U003BCM)", "Species"),
+  Nbmin_Cat_Pres <- Predictor_Cat_Presence("nbmin", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Min Bottom [Nitrate] (\U003BCM)", "Species"),
+  Swdownmean_Cat_Pres <- Predictor_Cat_Presence("swdownmean", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Mean Shortwave Radiation (W/m\u00B2)", "Species"),
+  Cbmax_Cat_Pres <- Predictor_Cat_Presence("cbmax", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Max Bottom Current Speed (m/s)", "Species"),
+  Exp_Cat_Pres <- Predictor_Cat_Presence_Disc("exp", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Relative Exposure Index", "Species"),
+  Rock_Cat_Pres <- Predictor_Cat_Presence_Disc("rock", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Presence of Rock", "Species"),
+  D2rock_Cat_Pres <- Predictor_Cat_Presence("d2rock", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Distance to Intertidal Rock (m)", "Species"),
+  Slope_Cat_Pres <- Predictor_Cat_Presence("slope", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Slope (\u00B0)", "Species"),
+  Aspect_Cat_Pres <- Predictor_Cat_Presence("aspect", Enviro_Pred_Rich_2, Rich_cats, Rich_palette, "Aspect (\u00B0)", "Species")
+)
+
+#Create a plot grid of all of these 
+Rich_cat_pres_plots <- wrap_plots(Rich_cat_pres_list, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 4, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Mean predicted presence", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Rich_cat_pres_plots_label <- (y_lab | Rich_cat_pres_plots) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Species_Presence_Predictor_Plots.jpeg", plot = Rich_cat_pres_plots_label, scale = 1, height = 250, width = 240, units = "mm")
+gc()
+```
+
+### At the "best: scale
+
+#### Aggregate the environmental layers
+```{r}
+#Aggreagte the layers
+Enviro_Layers_Rich_Ag <- terra::aggregate(Enviro_Layers, fact = Rich_Scaling_factor, fun = "mean", na.rm = TRUE)
+#Aggregate the exp and rock layers seperately to maintain their factor levels
+Exposure_Rich_Ag <- terra::aggregate(Enviro_Layers$exp, fact = Rich_Scaling_factor, fun = "max", na.rm = TRUE)
+Rock_Rich_Ag <- terra::aggregate(Enviro_Layers$rock, fact = Rich_Scaling_factor, fun = "max", na.rm = TRUE)
+#Add these back into the main layers
+Enviro_Layers_Rich_Ag$exp <- Exposure_Rich_Ag
+Enviro_Layers_Rich_Ag$rock <- Rock_Rich_Ag
+```
+
+#### Assess the correlation between richness and the predictors
+```{r}
+#Combine the environmental layers with the richness metrics
+Enviro_Pred_Richness_Ag <- c(Pred_Rich_Ag, Enviro_Layers_Rich_Ag) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_Richness_Ag <- c(Obs_Rich_Ag, Enviro_Layers_Rich_Ag) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_All_Richness_Ag <- c(Obs_Rich_All_Ag, Enviro_Layers_Rich_Ag) %>% terra::as.data.frame() %>% na.omit()
+
+#Calculate correlation for all metrics
+ER_Pred_Corr_Ag <- cor(Enviro_Pred_Richness_Ag)
+ER_Obs_Corr_Ag <- cor(Enviro_Obs_Richness_Ag)
+ER_Obs_All_Corr_Ag <- cor(Enviro_Obs_All_Richness_Ag)
+
+#Create the dataframe
+Richness_Corr_Ag <- data.frame(rownames(ER_Pred_Corr_Ag[2:(nrow(ER_Pred_Corr_Ag)),]), ER_Pred_Corr_Ag[2:(nrow(ER_Pred_Corr_Ag)),1])
+colnames(Richness_Corr_Ag) <- c("Predictor", "Predicted Richness")
+Richness_Corr_Ag$'Observed Richness' <- ER_Obs_Corr_Ag[2:(nrow(ER_Obs_Corr_Ag)),1]
+Richness_Corr_Ag$'All Observed Richness' <- ER_Obs_All_Corr_Ag[2:(nrow(ER_Obs_All_Corr_Ag)),1]
+Richness_Corr_Ag$Pred_Rich <- Richness_Corr_Ag$`Predicted Richness`
+
+#Pivot longer for plotting
+Richness_Corr_Ag_Long <- Richness_Corr_Ag %>% pivot_longer(cols = 2:4, names_to = "Richness_Type", values_to = "Value")
+Richness_Corr_Ag_Long$Reorder <- rep(c(1,2,3), nrow(Richness_Corr_Ag_Long)/3)
+
+#Plot the data
+Richness_Corr_Ag_plot <- ggplot(Richness_Corr_Ag_Long) + 
+  geom_tile(aes(x = reorder(Richness_Type, Reorder), y = reorder(Predictor, Pred_Rich), fill = Value), 
+            color = "white", 
+            linewidth = 1) + 
+  scale_fill_distiller(name = "Pearson\nCorrelation", 
+                       palette = "RdYlBu", 
+                       na.value = "transparent", 
+                       guide = "colourbar", 
+                       limits = c(-0.6, 0.6),
+                       breaks = c(-0.6, -0.3, 0, 0.3, 0.6),
+                       oob = scales::squish) + 
+  xlab("Response Variable") + 
+  ylab("Predictor Variable") + 
+  geom_text(aes(x= Richness_Type, y = Predictor, label = round(Value,3)), 
+            fill = NA, 
+            color = "black", 
+            size = 3.5) + 
+  theme_cowplot() + 
+  theme(axis.text.x = element_text(angle = 0, size = 10, hjust = 0.5), 
+        axis.text.y = element_text(size = 10), 
+        axis.title = element_text(size = 12), 
+        legend.title = element_text(size = 12), 
+        legend.text = element_text(size = 10)) +
+  scale_y_discrete(labels = rev(c("Relative Exposure", "Maximum Bottom Current (m/s)", "Min Surface [Nitrate] (\U003BCM)",
+                              "Min SST (\u00B0C)", "Min Bottom Temperature (\u00B0C)", "Presence of Subtidal Rock",
+                              "Mean Surface Salinity (PSS)", "Min Bottom [Nitrate] (\U003BCM)", "Shortwave Radiation (W/m\u00B2)",
+                              "Mean Bottom [Nitrate] (\U003BCM)", "Min Surface Salinity (PSS)", "Min Bottom Salinity (PSS)",
+                              "Aspect (\u00B0)","Max Bottom Temperature (\u00B0C)", "Distance to Intertidal Rock (m)",
+                              "Slope (\u00B0)", "Max SST (\u00B0C)")))
+
+Richness_Corr_Ag_plot
+ggsave2(filename = "./Plots/Diversity_Analysis/Richness_Corr_Ag_Plot.jpeg", plot = Richness_Corr_Ag_plot, scale = 1, height = 150, width = 220, units = "mm")
+gc()
+
+#For richness at this scale the variables over a 0.4 correlation cutoff are cbmax, tsmin, nsmin, exp, and tsmax
+```
+
+#### Plot how predicted richness changes across predictor ranges
+```{r}
+#Create a function to make a plot of the proportion of sites in predictor bins that are of each level of richness
+Predictor_Hist <- function(name, data, max_value, legend_label, x_label, bin_num){
+  return(ggplot(data, 
+                aes(x = as.numeric(.data[[name]]), 
+                    fill = factor(sum, levels = max_value:0))) +
+           geom_histogram(bins = bin_num, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           labs(x = x_label, y = "Proportion of cells", fill = legend_label) +
+           theme_classic() + 
+           theme(legend.position = "right")
+           )
+} 
+
+#Create a function to show the mean predicted presence of each morphological group across each environmental variable 
+Predictor_Cat_Presence <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = .data[[name]], y = present, colour = group)) +
+            stat_summary_bin(fun = mean, bins = 15, geom = "line", linewidth = 1, show.legend = FALSE) +
+           scale_color_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", colour = group_label) +
+           theme_classic() +
+           theme(legend.position = "none")
+         )
+}
+
+Predictor_Cat_Presence_Disc <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = as.factor(.data[[name]]), y = present, fill = group)) +
+            stat_summary_bin(fun = mean, bins = 15, geom = "col", position = position_dodge(width = 0.7), width = 0.7) +
+           scale_fill_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", fill = group_label) +
+           theme_classic() +
+           theme(legend.position = "right")
+         )
+}
+
+Rich_hist_list_Ag <- list(
+  Tsmax_Rich_hist_Ag <- Predictor_Hist("tsmax", Enviro_Pred_Richness_Ag, 7, "Richness", "Maximum SST (\u00B0C)", 25),
+  Tsmin_Rich_hist_Ag <- Predictor_Hist("tsmin", Enviro_Pred_Richness_Ag, 7, "Richness", "Minimum SST (\u00B0C)", 25),
+  Tbmax_Rich_hist_Ag <- Predictor_Hist("tbmax", Enviro_Pred_Richness_Ag, 7, "Richness", "Maximum Bottom Temperature (\u00B0C)", 25),
+  Tbmin_Rich_hist_Ag <- Predictor_Hist("tbmin", Enviro_Pred_Richness_Ag, 7, "Richness", "Minimum Bottom Temperature (\u00B0C)", 25),
+  Ssmean_Rich_hist_Ag <- Predictor_Hist("ssmean", Enviro_Pred_Richness_Ag, 7, "Richness", "Mean Surface Salinity (PSS)", 25),
+  Ssmin_Rich_hist_Ag <- Predictor_Hist("ssmin", Enviro_Pred_Richness_Ag, 7, "Richness", "Minimum Surface Salinity (PSS)", 25),
+  Sbmin_Rich_hist_Ag <- Predictor_Hist("sbmin", Enviro_Pred_Richness_Ag, 7, "Richness", "Minimum Bottom Salinity (PSS)", 25),
+  Nsmin_Rich_hist_Ag <- Predictor_Hist("nsmin", Enviro_Pred_Richness_Ag, 7, "Richness", "Minimum Surface [Nitrate] (\U003BCM)", 25),
+  Nbmin_Rich_hist_Ag <- Predictor_Hist("nbmin", Enviro_Pred_Richness_Ag, 7, "Richness", "Minimum Bottom [Nitrate] (\U003BCM)", 25),
+  Nbmean_Rich_hist_Ag <- Predictor_Hist("nbmean", Enviro_Pred_Richness_Ag, 7, "Richness", "Mean Bottom [Nitrate] (\U003BCM)", 25),
+  Swdownmean_Rich_hist_Ag <- Predictor_Hist("swdownmean", Enviro_Pred_Richness_Ag, 7, "Richness", "Mean Shortwave Radiation (W/m\u00B2)", 25),
+  Cbmax_Rich_hist_Ag <- Predictor_Hist("cbmax", Enviro_Pred_Richness_Ag, 7, "Richness", "Maximum Bottom Current Speed (m/s)", 25),
+  Exp_Rich_hist_Ag <- Predictor_Hist("exp", Enviro_Pred_Richness_Ag, 7, "Richness", "Relative Exposure Index", 4),
+  Rock_Rich_hist_Ag <- ggplot(Enviro_Pred_Richness_Ag, 
+                aes(x = as.numeric(rock), 
+                    fill = factor(sum, levels = 7:0))) +
+           geom_histogram(bins = 2, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           scale_y_continuous(breaks = c(0,1)) + 
+           labs(x = "Presence of Rock", y = "Proportion of cells", fill = "Richness") +
+           theme_classic() + 
+           theme(legend.position = "none",
+                 axis.title.y = element_blank()),
+  D2rock_Rich_hist_Ag <- Predictor_Hist("d2rock", Enviro_Pred_Richness_Ag, 7, "Richness", "Distance to Intertidal Rock (m)", 25),
+  Slope_Rich_hist_Ag <- Predictor_Hist("slope", Enviro_Pred_Richness_Ag, 7, "Richness", "Slope (\u00B0)", 25),
+  Aspect_Rich_hist_Ag <- Predictor_Hist("aspect", Enviro_Pred_Richness_Ag, 7, "Richness", "Aspect (\u00B0)", 25)
+)
+
+#Create a plot grid of all of these 
+Rich_hist_plots_Ag <- wrap_plots(Rich_hist_list_Ag, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Proportion of cells", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Rich_hist_plots_label_Ag <- (y_lab | Rich_hist_plots_Ag) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Richness_Predictor_Hist_Plots_Ag.jpeg", plot = Rich_hist_plots_label_Ag, scale = 1, height = 200, width = 210, units = "mm")
+
+
+#Create an environment and richness stack with a column for each species
+Enviro_Pred_Rich_2_Ag <- c(c(Pred_Rich, NT_BP, PT_BP, AM_BP, PL_BP, CO_BP, NFAC_BP, SLHN_BP, SA_BP) %>% terra::aggregate(fact = Rich_Scaling_factor, fun = "max", na.rm = TRUE) , Enviro_Layers_Rich_Ag) %>% terra::as.data.frame() %>% na.omit()
+colnames(Enviro_Pred_Rich_2_Ag)[2:9] <- c("N. luetkeana", "P. californica", "A. marginata", "P. gardneri", 
+                                        "C. costata", "N. fimbriatum/A. clathratum", "S. latissima/H. nigripes", "S. muticum")
+#Create a list of species
+Rich_cats <- c("N. luetkeana", "P. californica", "A. marginata", "P. gardneri", 
+                                        "C. costata", "N. fimbriatum/A. clathratum", "S. latissima/H. nigripes", "S. muticum")
+#Create a color palette for richness plots
+Rich_palette <- c("#6E8B3D", "#996633", "#9BCD31", "#003400", "#663300", "#666666", "#98CC99", "#2596be")
+
+#Create a list of plots of mean predicted presence of morphological groups across different environmental variables
+Rich_cat_pres_list_Ag <- list(
+  Tsmax_Cat_Pres_Ag <- Predictor_Cat_Presence("tsmax", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Maximum SST (\u00B0C)", "Species"),
+  Tsmin_Cat_Pres_Ag <- Predictor_Cat_Presence("tsmin", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Minimum SST (\u00B0C)", "Species"),
+  Tbmax_Cat_Pres_Ag <- Predictor_Cat_Presence("tbmax", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Maximum Bottom Temperature (\u00B0C)", "Species"),
+  Tbmin_Cat_Pres_Ag <- Predictor_Cat_Presence("tbmin", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Minimum Bottom Temperature (\u00B0C)", "Species"),
+  Ssmean_Cat_Pres_Ag <- Predictor_Cat_Presence("ssmean", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Mean Surface Salinity (PSS)", "Species"),
+  Ssmin_Cat_Pres_Ag <- Predictor_Cat_Presence("ssmin", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Minimum Surface Salinity (PSS)", "Species"),
+  Sbmin_Cat_Pres_Ag <- Predictor_Cat_Presence("sbmin", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Minimum Bottom Salinity (PSS)", "Species"),
+  Nsmin_Cat_Pres_Ag <- Predictor_Cat_Presence("nsmin", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Minimum Surface [Nitrate] (\U003BCM)", "Species"),
+  Nbmean_Cat_Pres_Ag <- Predictor_Cat_Presence("nbmean", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Mean Bottom [Nitrate] (\U003BCM)", "Species"),
+  Nbmin_Cat_Pres_Ag <- Predictor_Cat_Presence("nbmin", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Minimum Bottom [Nitrate] (\U003BCM)", "Species"),
+  Swdownmean_Cat_Pres_Ag <- Predictor_Cat_Presence("swdownmean", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Mean Shortwave Radiation (W/m\u00B2)", "Species"),
+  Cbmax_Cat_Pres_Ag <- Predictor_Cat_Presence("cbmax", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Maximum Bottom Current Speed (m/s)", "Species"),
+  Exp_Cat_Pres_Ag <- Predictor_Cat_Presence_Disc("exp", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Relative Exposure Index", "Species"),
+  Rock_Cat_Pres_Ag <- Predictor_Cat_Presence_Disc("rock", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Presence of Rock", "Species"),
+  D2rock_Cat_Pres_Ag <- Predictor_Cat_Presence("d2rock", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Distance to Intertidal Rock (m)", "Species"),
+  Slope_Cat_Pres_Ag <- Predictor_Cat_Presence("slope", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Slope (\u00B0)", "Species"),
+  Aspect_Cat_Pres_Ag <- Predictor_Cat_Presence("aspect", Enviro_Pred_Rich_2_Ag, Rich_cats, Rich_palette, "Aspect (\u00B0)", "Species")
+)
+
+#Create a plot grid of all of these 
+Rich_cat_pres_plots_Ag <- wrap_plots(Rich_cat_pres_list_Ag, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 4, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Mean predicted presence", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Rich_cat_pres_plots_label_Ag <- (y_lab | Rich_cat_pres_plots_Ag) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Species_Presence_Predictor_Plots_Ag.jpeg", plot = Rich_cat_pres_plots_label_Ag, scale = 1, height = 250, width = 240, units = "mm")
+gc()
+```
+
+## Assess the relationship between morphological diversity and predictor variables
+
+### At the scale of the models
+
+#### Assess the correlation between morphological diversity and the predictors
+```{r}
+#Combine the environmental layers with the morphological diversity metrics
+Enviro_Pred_Morph <- c(Pred_Morph, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_Morph <- c(Obs_Morph, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_All_Morph <- c(Obs_Morph_All, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+
+#Calculate correlation for all metrics
+ER_Pred_Corr <- cor(Enviro_Pred_Morph)
+ER_Obs_Corr <- cor(Enviro_Obs_Morph)
+ER_Obs_All_Corr <- cor(Enviro_Obs_All_Morph)
+
+#Create the dataframe
+Morph_Corr <- data.frame(rownames(ER_Pred_Corr[2:(nrow(ER_Pred_Corr)),]), ER_Pred_Corr[2:(nrow(ER_Pred_Corr)),1])
+colnames(Morph_Corr) <- c("Predictor", "Predicted\nMorphological\nDiversity")
+Morph_Corr$'Observed\nMorphological\nDiversity' <- ER_Obs_Corr[2:(nrow(ER_Obs_Corr)),1]
+Morph_Corr$'All Observed\nMorphological\nDiversity' <- ER_Obs_All_Corr[2:(nrow(ER_Obs_All_Corr)),1]
+Morph_Corr$Pred_Morph <- Morph_Corr$`Predicted\nMorphological\nDiversity`
+
+#Pivot longer for plotting
+Morph_Corr_Long <- Morph_Corr %>% pivot_longer(cols = 2:4, names_to = "Morph_Type", values_to = "Value")
+Morph_Corr_Long$Reorder <- rep(c(1,2,3), nrow(Morph_Corr_Long)/3)
+
+#Plot the data
+Morph_Corr_plot <- ggplot(Morph_Corr_Long) + 
+  geom_tile(aes(x = reorder(Morph_Type, Reorder), y = reorder(Predictor, Pred_Morph), fill = Value), 
+            color = "white", 
+            linewidth = 1) + 
+  scale_fill_distiller(name = "Pearson\nCorrelation", 
+                       palette = "RdYlBu", 
+                       na.value = "transparent", 
+                       guide = "colourbar", 
+                       limits = c(-0.6, 0.6),
+                       breaks = c(-0.6, -0.3, 0, 0.3, 0.6),
+                       oob = scales::squish) + 
+  xlab("Response Variable") + 
+  ylab("Predictor Variable") + 
+  geom_text(aes(x= Morph_Type, y = Predictor, label = round(Value,3)), 
+            fill = NA, 
+            color = "black", 
+            size = 3.5) + 
+  theme_cowplot() + 
+  theme(axis.text.x = element_text(angle = 0, size = 10, hjust = 0.5), 
+        axis.text.y = element_text(size = 10), 
+        axis.title = element_text(size = 12), 
+        legend.title = element_text(size = 12), 
+        legend.text = element_text(size = 10)) 
+
+Morph_Corr_plot
+ggsave2(filename = "./Plots/Diversity_Analysis/Morph_Corr_Plot.jpeg", plot = Morph_Corr_plot, scale = 1, height = 150, width = 200, units = "mm")
+gc()
+#For morphological diversity at this scale the variables over a 0.2 correlation cutoff are rock, cbmax, exp, tsmin, tbmin, nsmin, tsmax, tbmax, d2rock
+```
+
+#### Plot how predicted morphological diversity changes across predictor ranges
+```{r}
+#Create a function to make a plot of the proportion of sites in predictor bins that are of each level of morphological diversity
+Predictor_Hist <- function(name, data, max_value, legend_label, x_label, bin_num){
+  return(ggplot(data, 
+                aes(x = as.numeric(.data[[name]]), 
+                    fill = factor(sum, levels = max_value:0))) +
+           geom_histogram(bins = bin_num, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           labs(x = x_label, y = "Proportion of cells", fill = legend_label) +
+           theme_classic() + 
+           theme(legend.position = "right")
+           )
+} 
+
+#Create a function to show the mean predicted presence of each morphological group across each environmental variable 
+Predictor_Cat_Presence <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = .data[[name]], y = present, colour = group)) +
+            stat_summary_bin(fun = mean, bins = 25, geom = "line", linewidth = 1, show.legend = FALSE) +
+           scale_color_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", colour = group_label) +
+           theme_classic() +
+           theme(legend.position = "none")
+         )
+}
+
+Predictor_Cat_Presence_Disc <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = as.factor(.data[[name]]), y = present, fill = group)) +
+            stat_summary_bin(fun = mean, bins = 25, geom = "col", position = position_dodge(width = 0.7), width = 0.7) +
+           scale_fill_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", fill = group_label) +
+           theme_classic() +
+           theme(legend.position = "right")
+         )
+}
+
+#Create a list of histograms of morphological diversity across different environmental variables
+Morph_hist_list <- list(
+  Tsmax_Morph_hist <- Predictor_Hist("tsmax", Enviro_Pred_Morph, 3, "Morphological Diversity", "Max SST (\u00B0C)", 25),
+  Tsmin_Morph_hist <- Predictor_Hist("tsmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min SST (\u00B0C)", 25),
+  Tbmax_Morph_hist <- Predictor_Hist("tbmax", Enviro_Pred_Morph, 3, "Morphological Diversity", "Max Bottom Temperature (\u00B0C)", 25),
+  Tbmin_Morph_hist <- Predictor_Hist("tbmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min Bottom Temperature (\u00B0C)", 25),
+  Ssmean_Morph_hist <- Predictor_Hist("ssmean", Enviro_Pred_Morph, 3, "Morphological Diversity", "Mean Surface Salinity (PSS)", 25),
+  Ssmin_Morph_hist <- Predictor_Hist("ssmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min Surface Salinity (PSS)", 25),
+  Sbmin_Morph_hist <- Predictor_Hist("sbmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min Bottom Salinity (PSS)", 25),
+  Nsmin_Morph_hist <- Predictor_Hist("nsmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min Surface [Nitrate] (\U003BCM)", 25),
+  Nbmean_Morph_hist <- Predictor_Hist("nbmean", Enviro_Pred_Morph, 3, "Morphological Diversity", "Mean Bottom [Nitrate] (\U003BCM)", 25),
+  Nbmin_Morph_hist <- Predictor_Hist("nbmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min Bottom [Nitrate] (\U003BCM)", 25),
+  Swdownmean_Morph_hist <- Predictor_Hist("swdownmean", Enviro_Pred_Morph, 3, "Morphological Diversity", "Mean Shortwave Radiation (W/m\u00B2)", 25),
+  Cbmax_Morph_hist <- Predictor_Hist("cbmax", Enviro_Pred_Morph, 3, "Morphological Diversity", "Max Bottom Current Speed (m/s)", 25),
+  Exp_Morph_hist <- Predictor_Hist("exp", Enviro_Pred_Morph, 3, "Morphological Diversity", "Relative Exposure Index", 4),
+  Rock_Morph_hist <- ggplot(Enviro_Pred_Morph, 
+                aes(x = as.numeric(rock), 
+                    fill = factor(sum, levels = 3:0))) +
+           geom_histogram(bins = 2, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           scale_y_continuous(breaks = c(0,1)) + 
+           labs(x = "Presence of Rock", y = "Proportion of cells", fill = "Morphological Diversity") +
+           theme_classic() + 
+           theme(legend.position = "none",
+                 axis.title.y = element_blank()),
+  D2rock_Morph_hist <- Predictor_Hist("d2rock", Enviro_Pred_Morph, 3, "Morphological Diversity", "Distance to Intertidal Rock (m)", 25),
+  Slope_Morph_hist <- Predictor_Hist("slope", Enviro_Pred_Morph, 3, "Morphological Diversity", "Slope (\u00B0)", 25),
+  Aspect_Morph_hist <- Predictor_Hist("aspect", Enviro_Pred_Morph, 3, "Morphological Diversity", "Aspect (\u00B0)", 25)
+)
+
+#Create a plot grid of all of these 
+Morph_hist_plots <- wrap_plots(Morph_hist_list, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Proportion of cells", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Morph_hist_plots_label <- (y_lab | Morph_hist_plots) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Morphological_Diversity_Predictor_Hist_Plots.jpeg", plot = Morph_hist_plots_label, scale = 1, height = 200, width = 210, units = "mm")
+
+
+#Create an environment and morphology stack with a column for each morphological group
+Enviro_Pred_Morph_2 <- c(Pred_Morph, Can_BP, Stip_BP, Pros_BP, SA_BP, Enviro_Layers) %>% terra::as.data.frame() %>% na.omit()
+colnames(Enviro_Pred_Morph_2)[2:5] <- c("Canopy", "Stipitate", "Prostrate", "Weedy/Invasive")
+#Create a list of morphological diversity categories
+Morph_cats <- c("Canopy", "Stipitate", "Prostrate", "Weedy/Invasive")
+#Create a color palette for morphological diversity plots
+Morph_palette <- c("#003400", "#98CC99", "#996633", "#2596be")
+
+#Create a list of plots of mean predicted presence of morphological groups across different environmental variables
+Morph_cat_pres_list <- list(
+  Tsmax_Cat_Pres <- Predictor_Cat_Presence("tsmax", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Max SST (\u00B0C)", "Morphological Group"),
+  Tsmin_Cat_Pres <- Predictor_Cat_Presence("tsmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min SST (\u00B0C)", "Morphological Group"),
+  Tbmax_Cat_Pres <- Predictor_Cat_Presence("tbmax", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Max Bottom Temperature (\u00B0C)", "Morphological Group"),
+  Tbmin_Cat_Pres <- Predictor_Cat_Presence("tbmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min Bottom Temperature (\u00B0C)", "Morphological Group"),
+  Ssmean_Cat_Pres <- Predictor_Cat_Presence("ssmean", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Mean Surface Salinity (PSS)", "Morphological Group"),
+  Ssmin_Cat_Pres <- Predictor_Cat_Presence("ssmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min Surface Salinity (PSS)", "Morphological Group"),
+  Sbmin_Cat_Pres <- Predictor_Cat_Presence("sbmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min Bottom Salinity (PSS)", "Morphological Group"),
+  Nsmin_Cat_Pres <- Predictor_Cat_Presence("nsmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min Surface [Nitrate] (\U003BCM)", "Morphological Group"),
+  Nbmean_Cat_Pres <- Predictor_Cat_Presence("nbmean", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Mean Bottom [Nitrate] (\U003BCM)", "Morphological Group"),
+  Nbmin_Cat_Pres <- Predictor_Cat_Presence("nbmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min Bottom [Nitrate] (\U003BCM)", "Morphological Group"),
+  Swdownmean_Cat_Pres <- Predictor_Cat_Presence("swdownmean", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Mean Shortwave Radiation (W/m\u00B2)", "Morphological Group"),
+  Cbmax_Cat_Pres <- Predictor_Cat_Presence("cbmax", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Max Bottom Current Speed (m/s)", "Morphological Group"),
+  Exp_Cat_Pres <- Predictor_Cat_Presence_Disc("exp", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Relative Exposure Index", "Morphological Group"),
+  Rock_Cat_Pres <- Predictor_Cat_Presence_Disc("rock", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Presence of Rock", "Morphological Group"),
+  D2rock_Cat_Pres <- Predictor_Cat_Presence("d2rock", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Distance to Intertidal Rock (m)", "Morphological Group"),
+  Slope_Cat_Pres <- Predictor_Cat_Presence("slope", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Slope (\u00B0)", "Morphological Group"),
+  Aspect_Cat_Pres <- Predictor_Cat_Presence("aspect", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Aspect (\u00B0)", "Morphological Group")
+)
+
+#Create a plot grid of all of these 
+Morph_cat_pres_plots <- wrap_plots(Morph_cat_pres_list, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Mean predicted presence", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Morph_cat_pres_plots_label <- (y_lab | Morph_cat_pres_plots) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Morphological_Category_Presence_Predictor_Plots.jpeg", plot = Morph_cat_pres_plots_label, scale = 1, height = 250, width = 240, units = "mm")
+
+```
+
+### At the "best: scale
+
+#### Aggregate the environmental layers
+```{r}
+#Aggreagte the layers
+Enviro_Layers_Morph_Ag <- terra::aggregate(Enviro_Layers, fact = Morph_Scaling_factor, fun = "mean", na.rm = TRUE)
+#Aggregate the exp and rock layers seperately to maintain their factor levels
+Exposure_Morph_Ag <- terra::aggregate(Enviro_Layers$exp, fact = Morph_Scaling_factor, fun = "max", na.rm = TRUE)
+Rock_Morph_Ag <- terra::aggregate(Enviro_Layers$rock, fact = Morph_Scaling_factor, fun = "max", na.rm = TRUE)
+#Add these back into the main layers
+Enviro_Layers_Morph_Ag$exp <- Exposure_Morph_Ag
+Enviro_Layers_Morph_Ag$rock <- Rock_Morph_Ag
+```
+
+#### Assess the correlation between morphological diversity and the predictors
+```{r}
+#Combine the environmental layers with the morphological diversity metrics
+Enviro_Pred_Morph_Ag <- c(Pred_Morph_Ag, Enviro_Layers_Morph_Ag) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_Morph_Ag <- c(Obs_Morph_Ag, Enviro_Layers_Morph_Ag) %>% terra::as.data.frame() %>% na.omit()
+Enviro_Obs_All_Morph_Ag <- c(Obs_Morph_All_Ag, Enviro_Layers_Morph_Ag) %>% terra::as.data.frame() %>% na.omit()
+
+#Calculate correlation for all metrics
+ER_Pred_Corr_Ag <- cor(Enviro_Pred_Morph_Ag)
+ER_Obs_Corr_Ag <- cor(Enviro_Obs_Morph_Ag)
+ER_Obs_All_Corr_Ag <- cor(Enviro_Obs_All_Morph_Ag)
+
+#Create the dataframe
+Morph_Corr_Ag <- data.frame(rownames(ER_Pred_Corr_Ag[2:(nrow(ER_Pred_Corr_Ag)),]), ER_Pred_Corr_Ag[2:(nrow(ER_Pred_Corr_Ag)),1])
+colnames(Morph_Corr_Ag) <- c("Predictor", "Predicted\nMorphological\nDiversity")
+Morph_Corr_Ag$'Observed\nMorphological\nDiversity' <- ER_Obs_Corr_Ag[2:(nrow(ER_Obs_Corr_Ag)),1]
+Morph_Corr_Ag$'All Observed\nMorphological\nDiversity' <- ER_Obs_All_Corr_Ag[2:(nrow(ER_Obs_All_Corr_Ag)),1]
+Morph_Corr_Ag$Pred_Morph <- Morph_Corr_Ag$`Predicted\nMorphological\nDiversity`
+
+#Pivot longer for plotting
+Morph_Corr_Ag_Long <- Morph_Corr_Ag %>% pivot_longer(cols = 2:4, names_to = "Morph_Type", values_to = "Value")
+Morph_Corr_Ag_Long$Reorder <- rep(c(1,2,3), nrow(Morph_Corr_Ag_Long)/3)
+
+#Plot the data
+Morph_Corr_Ag_plot <- ggplot(Morph_Corr_Ag_Long) + 
+  geom_tile(aes(x = reorder(Morph_Type, Reorder), y = reorder(Predictor, Pred_Morph), fill = Value), 
+            color = "white", 
+            linewidth = 1) + 
+  scale_fill_distiller(name = "Pearson\nCorrelation", 
+                       palette = "RdYlBu", 
+                       na.value = "transparent", 
+                       guide = "colourbar", 
+                       limits = c(-0.6, 0.6),
+                       breaks = c(-0.6, -0.3, 0, 0.3, 0.6),
+                       oob = scales::squish) + 
+  xlab("Response Variable") + 
+  ylab("Predictor Variable") + 
+  geom_text(aes(x= Morph_Type, y = Predictor, label = round(Value,3)), 
+            fill = NA, 
+            color = "black", 
+            size = 3.5) + 
+  theme_cowplot() + 
+  theme(axis.text.x = element_text(angle = 0, size = 10, hjust = 0.5), 
+        axis.text.y = element_text(size = 10), 
+        axis.title = element_text(size = 12), 
+        legend.title = element_text(size = 12), 
+        legend.text = element_text(size = 10)) +
+  scale_y_discrete(labels = rev(c("Min Surface [Nitrate] (\U003BCM)", "Maximum Bottom Current (m/s)", "Relative Exposure",
+                              "Min SST (\u00B0C)", "Presence of Subtidal Rock", "Min Bottom Temperature (\u00B0C)", 
+                              "Mean Surface Salinity (PSS)", "Min Bottom [Nitrate] (\U003BCM)", "Shortwave Radiation (W/m\u00B2)",
+                              "Min Surface Salinity (PSS)", "Min Bottom Salinity (PSS)", "Mean Bottom [Nitrate] (\U003BCM)", 
+                              "Aspect (\u00B0)", "Slope (\u00B0)", "Max Bottom Temperature (\u00B0C)", 
+                              "Distance to Intertidal Rock (m)", "Max SST (\u00B0C)")))
+
+Morph_Corr_Ag_plot
+ggsave2(filename = "./Plots/Diversity_Analysis/Morph_Corr_Ag_Plot.jpeg", plot = Morph_Corr_Ag_plot, scale = 1, height = 150, width = 220, units = "mm")
+gc()
+
+#For morphological diversity at this scale the variables over a 0.4 correlation cutoff are tsmin, cbmax, exp, nsmin, and tsmax
+```
+
+#### Plot how predicted morphological diversity changes across predictor ranges
+```{r}
+#Create a function to make a plot of the proportion of sites in predictor bins that are of each level of morphological diversity
+Predictor_Hist <- function(name, data, max_value, legend_label, x_label, bin_num){
+  return(ggplot(data, 
+                aes(x = as.numeric(.data[[name]]), 
+                    fill = factor(sum, levels = max_value:0))) +
+           geom_histogram(bins = bin_num, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           labs(x = x_label, y = "Proportion of cells", fill = legend_label) +
+           theme_classic() + 
+           theme(legend.position = "right")
+           )
+} 
+
+#Create a function to show the mean predicted presence of each morphological group across each environmental variable 
+Predictor_Cat_Presence <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = .data[[name]], y = present, colour = group)) +
+            stat_summary_bin(fun = mean, bins = 20, geom = "line", linewidth = 1, show.legend = FALSE) +
+           scale_color_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", colour = group_label) +
+           theme_classic() +
+           theme(legend.position = "none")
+         )
+}
+
+Predictor_Cat_Presence_Disc <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  return(data %>% 
+           pivot_longer(all_of(cat_list), 
+                        values_to = "present",
+                        names_to = "group") %>%
+           ggplot(aes(x = as.factor(.data[[name]]), y = present, fill = group)) +
+            stat_summary_bin(fun = mean, bins = 25, geom = "col", position = position_dodge(width = 0.7), width = 0.7) +
+           scale_fill_manual(values = cat_palette) + 
+           labs(x = x_label, y = "Mean predicted presence", fill = group_label) +
+           theme_classic() +
+           theme(legend.position = "right")
+         )
+}
+
+#Create a list of histograms of morphological diversity across different environmental variables
+Morph_hist_list_Ag <- list(
+  Tsmax_Morph_hist_Ag <- Predictor_Hist("tsmax", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Maximum SST (\u00B0C)", 25),
+  Tsmin_Morph_hist_Ag <- Predictor_Hist("tsmin", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Minimum SST (\u00B0C)", 25),
+  Tbmax_Morph_hist_Ag <- Predictor_Hist("tbmax", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Maximum Bottom Temperature (\u00B0C)", 25),
+  Tbmin_Morph_hist_Ag <- Predictor_Hist("tbmin", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Minimum Bottom Temperature (\u00B0C)", 25),
+  Ssmean_Morph_hist_Ag <- Predictor_Hist("ssmean", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Mean Surface Salinity (PSS)", 25),
+  Ssmin_Morph_hist_Ag <- Predictor_Hist("ssmin", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Minimum Surface Salinity (PSS)", 25),
+  Sbmin_Morph_hist_Ag <- Predictor_Hist("sbmin", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Minimum Bottom Salinity (PSS)", 25),
+  Nsmin_Morph_hist_Ag <- Predictor_Hist("nsmin", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Minimum Surface [Nitrate] (\U003BCM)", 25),
+  Nbmean_Morph_hist_Ag <- Predictor_Hist("nbmean", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Mean Bottom [Nitrate] (\U003BCM)", 25),
+  Nbmin_Morph_hist_Ag <- Predictor_Hist("nbmin", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Minimum Bottom [Nitrate] (\U003BCM)", 25),
+  Swdownmean_Morph_hist_Ag <- Predictor_Hist("swdownmean", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Mean Shortwave Radiation (W/m\u00B2)", 25),
+  Cbmax_Morph_hist <- Predictor_Hist("cbmax", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Maximum Bottom Current Speed (m/s)", 25),
+  Exp_Morph_hist_Ag <- Predictor_Hist("exp", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Relative Exposure Index", 4),
+  Rock_Morph_hist_Ag <- ggplot(Enviro_Pred_Morph_Ag, 
+                aes(x = as.numeric(rock), 
+                    fill = factor(sum, levels = 3:0))) +
+           geom_histogram(bins = 2, position = "fill") +
+           scale_fill_viridis_d(direction = -1) +
+           scale_y_continuous(breaks = c(0,1)) + 
+           labs(x = "Presence of Rock", y = "Proportion of cells", fill = "Morphological Diversity") +
+           theme_classic() + 
+           theme(legend.position = "none",
+                 axis.title.y = element_blank()),
+  D2rock_Morph_hist_Ag <- Predictor_Hist("d2rock", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Distance to Intertidal Rock (m)", 25),
+  Slope_Morph_hist_Ag <- Predictor_Hist("slope", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Slope (\u00B0)", 25),
+  Aspect_Morph_hist_Ag <- Predictor_Hist("aspect", Enviro_Pred_Morph_Ag, 3, "Morphological Diversity", "Aspect (\u00B0)", 25)
+)
+
+#Create a plot grid of all of these 
+Morph_hist_plots_Ag <- wrap_plots(Morph_hist_list_Ag, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Proportion of cells", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Morph_hist_plots_label_Ag <- (y_lab | Morph_hist_plots_Ag) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Morphological_Diversity_Predictor_Hist_Plots_Ag.jpeg", plot = Morph_hist_plots_label_Ag, scale = 1, height = 200, width = 210, units = "mm")
+
+
+#Create an environment and morphology stack with a column for each morphological group
+Enviro_Pred_Morph_2_Ag <- c(c(Pred_Morph, Can_BP, Stip_BP, Pros_BP, SA_BP) %>% terra::aggregate(fact = Morph_Scaling_factor, fun = "max", na.rm = TRUE), Enviro_Layers_Morph_Ag) %>% terra::as.data.frame() %>% na.omit()
+colnames(Enviro_Pred_Morph_2_Ag)[2:5] <- c("Canopy", "Stipitate", "Prostrate", "Weedy/Invasive")
+#Create a list of morphological diversity categories
+Morph_cats <- c("Canopy", "Stipitate", "Prostrate", "Weedy/Invasive")
+#Create a color palette for morphological diversity plots
+Morph_palette <- c("#003400", "#98CC99", "#996633", "#2596be")
+
+#Create a list of plots of mean predicted presence of morphological groups across different environmental variables
+Morph_cat_pres_list_Ag <- list(
+  Tsmax_Cat_Pres_Ag <- Predictor_Cat_Presence("tsmax", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Maximum SST (\u00B0C)", "Morphological Group"),
+  Tsmin_Cat_Pres_Ag <- Predictor_Cat_Presence("tsmin", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Minimum SST (\u00B0C)", "Morphological Group"),
+  Tbmax_Cat_Pres_Ag <- Predictor_Cat_Presence("tbmax", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Maximum Bottom Temperature (\u00B0C)", "Morphological Group"),
+  Tbmin_Cat_Pres_Ag <- Predictor_Cat_Presence("tbmin", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Minimum Bottom Temperature (\u00B0C)", "Morphological Group"),
+  Ssmean_Cat_Pres_Ag <- Predictor_Cat_Presence("ssmean", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Mean Surface Salinity (PSS)", "Morphological Group"),
+  Ssmin_Cat_Pres_Ag <- Predictor_Cat_Presence("ssmin", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Minimum Surface Salinity (PSS)", "Morphological Group"),
+  Sbmin_Cat_Pres_Ag <- Predictor_Cat_Presence("sbmin", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Minimum Bottom Salinity (PSS)", "Morphological Group"),
+  Nsmin_Cat_Pres_Ag <- Predictor_Cat_Presence("nsmin", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Minimum Surface [Nitrate] (\U003BCM)", "Morphological Group"),
+  Nbmean_Cat_Pres_Ag <- Predictor_Cat_Presence("nbmean", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Mean Bottom [Nitrate] (\U003BCM)", "Morphological Group"),
+  Nbmin_Cat_Pres_Ag <- Predictor_Cat_Presence("nbmin", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Minimum Bottom [Nitrate] (\U003BCM)", "Morphological Group"),
+  Swdownmean_Cat_Pres_Ag <- Predictor_Cat_Presence("swdownmean", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Mean Shortwave Radiation (W/m\u00B2)", "Morphological Group"),
+  Cbmax_Cat_Pres_Ag <- Predictor_Cat_Presence("cbmax", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Maximum Bottom Current Speed (m/s)", "Morphological Group"),
+  Exp_Cat_Pres <- Predictor_Cat_Presence_Disc("exp", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Relative Exposure Index", "Morphological Group"),
+  Rock_Cat_Pres_Ag <- Predictor_Cat_Presence_Disc("rock", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Presence of Rock", "Morphological Group"),
+  D2rock_Cat_Pres_Ag <- Predictor_Cat_Presence("d2rock", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Distance to Intertidal Rock (m)", "Morphological Group"),
+  Slope_Cat_Pres_Ag <- Predictor_Cat_Presence("slope", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Slope (\u00B0)", "Morphological Group"),
+  Aspect_Cat_Pres_Ag <- Predictor_Cat_Presence("aspect", Enviro_Pred_Morph_2_Ag, Morph_cats, Morph_palette, "Aspect (\u00B0)", "Morphological Group")
+)
+
+#Create a plot grid of all of these 
+Morph_cat_pres_plots_Ag <- wrap_plots(Morph_cat_pres_list_Ag, ncol = 3) +
+  guide_area() +
+  plot_layout(guides = "collect") &
+  labs(y = NULL) &
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction = "horizontal",
+        legend.key.size = unit(0.5, "cm"))
+
+y_lab <- wrap_elements(textGrob("Mean predicted presence", rot = 90,
+                                gp = gpar(fontsize = 16)))
+
+Morph_cat_pres_plots_label_Ag <- (y_lab | Morph_cat_pres_plots_Ag) + plot_layout(widths = c(1, 40))
+
+ggsave2(filename = "./Plots/Diversity_Analysis/Morphological_Category_Presence_Predictor_Plots_Ag.jpeg", plot = Morph_cat_pres_plots_label_Ag, scale = 1, height = 250, width = 240, units = "mm")
+```
+
+#### Create a final plot showing all the important predictors to richness and morphological diversity and how these metrics change across their gradients
+```{r}
+#One shared theme so every panel matches
+base_theme <- theme_classic(base_size = 8) +
+  theme(
+    axis.text         = element_text(colour = "black", size = 7),
+    axis.title.x      = element_text(size = 9),
+    axis.title.y      = element_text(size = 12),
+    axis.line         = element_line(linewidth = 0.3),
+    axis.ticks        = element_line(linewidth = 0.3),
+    axis.ticks.length = unit(1.5, "mm"),
+    legend.title      = element_text(size = 8, face = "bold"),
+    legend.text       = element_text(size = 7),
+    plot.margin       = margin(3, 6, 3, 6)
+  )
+
+#Palettes: viridis for richness, rocket for morphological diversity
+rich_fill  <- scale_fill_viridis_d(direction = -1)
+morph_fill <- scale_fill_viridis_d(option = "rocket", direction = -1, begin = 0.1, end = 0.9)
+
+#Histogram function 
+Predictor_Hist <- function(name, data, max_value, legend_label, x_label, bin_num, fill_scale){
+  ggplot(data, aes(x = as.numeric(.data[[name]]),
+                   fill = factor(sum, levels = max_value:0))) +
+    geom_histogram(bins = bin_num, position = "fill") +
+    fill_scale +
+    labs(x = x_label, y = "Proportion of cells", fill = legend_label) +
+    base_theme +
+    theme(legend.position = "right")
+}
+
+#Mean predicted presence by group
+right_title <- scale_y_continuous(
+  sec.axis = dup_axis(name = "Mean predicted presence", breaks = NULL, labels = NULL)
+)
+
+Predictor_Cat_Presence <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  data %>%
+    pivot_longer(all_of(cat_list), values_to = "present", names_to = "group") %>%
+    ggplot(aes(x = .data[[name]], y = present, colour = group)) +
+    stat_summary_bin(fun = mean, bins = 25, geom = "line", linewidth = 0.6, show.legend = FALSE) +
+    scale_color_manual(values = cat_palette) +
+    right_title +
+    labs(x = x_label, y = NULL, colour = group_label) +
+    base_theme +
+    theme(legend.position = "none")
+}
+
+Predictor_Cat_Presence_Disc <- function(name, data, cat_list, cat_palette, x_label, group_label){
+  data %>%
+    pivot_longer(all_of(cat_list), values_to = "present", names_to = "group") %>%
+    ggplot(aes(x = as.factor(.data[[name]]), y = present, fill = group)) +
+    stat_summary_bin(fun = mean, bins = 25, geom = "col",
+                     position = position_dodge(width = 0.7), width = 0.7) +
+    scale_fill_manual(values = cat_palette) +
+    right_title +
+    labs(x = x_label, y = NULL, fill = group_label) +
+    base_theme +
+    theme(legend.position = "right")
+}
+
+#Richness plots 
+Tsmax_Rich_hist <- Predictor_Hist("tsmax", Enviro_Pred_Richness, 7, "Richness", "Max SST (\u00B0C)", 25, rich_fill)
+Tsmin_Rich_hist <- Predictor_Hist("tsmin", Enviro_Pred_Richness, 7, "Richness", "Min SST (\u00B0C)", 25, rich_fill)
+Nsmin_Rich_hist <- Predictor_Hist("nsmin", Enviro_Pred_Richness, 7, "Richness", "Min Surface [Nitrate] (\U003BCM)", 25, rich_fill)
+Cbmax_Rich_hist <- Predictor_Hist("cbmax", Enviro_Pred_Richness, 7, "Richness", "Max Bottom Current Speed (m/s)", 25, rich_fill)
+Exp_Rich_hist   <- Predictor_Hist("exp",   Enviro_Pred_Richness, 7, "Richness", "Relative Exposure Index", 4, rich_fill)
+
+#Morphological diversity plots 
+Tsmax_Morph_hist <- Predictor_Hist("tsmax", Enviro_Pred_Morph, 3, "Morphological Diversity", "Max SST (\u00B0C)", 25, morph_fill)
+Tsmin_Morph_hist <- Predictor_Hist("tsmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min SST (\u00B0C)", 25, morph_fill)
+Nsmin_Morph_hist <- Predictor_Hist("nsmin", Enviro_Pred_Morph, 3, "Morphological Diversity", "Min Surface [Nitrate] (\U003BCM)", 25, morph_fill)
+Cbmax_Morph_hist <- Predictor_Hist("cbmax", Enviro_Pred_Morph, 3, "Morphological Diversity", "Max Bottom Current Speed (m/s)", 25, morph_fill)
+Exp_Morph_hist   <- Predictor_Hist("exp",   Enviro_Pred_Morph, 3, "Morphological Diversity", "Relative Exposure Index", 4, morph_fill)
+
+#Mean predicted presence plots
+Tsmax_Cat_Pres <- Predictor_Cat_Presence("tsmax", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Max SST (\u00B0C)", "Morphological Group")
+Tsmin_Cat_Pres <- Predictor_Cat_Presence("tsmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min SST (\u00B0C)", "Morphological Group")
+Nsmin_Cat_Pres <- Predictor_Cat_Presence("nsmin", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Min Surface [Nitrate] (\U003BCM)", "Morphological Group")
+Cbmax_Cat_Pres <- Predictor_Cat_Presence("cbmax", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Max Bottom Current Speed (m/s)", "Morphological Group")
+Exp_Cat_Pres   <- Predictor_Cat_Presence_Disc("exp", Enviro_Pred_Morph_2, Morph_cats, Morph_palette, "Relative Exposure Index", "Morphological Group")
+
+Final_Plots_List <- list(Tsmax_Rich_hist, Tsmax_Morph_hist, Tsmax_Cat_Pres,
+                         Tsmin_Rich_hist, Tsmin_Morph_hist, Tsmin_Cat_Pres,
+                         Nsmin_Rich_hist, Nsmin_Morph_hist, Nsmin_Cat_Pres,
+                         Cbmax_Rich_hist, Cbmax_Morph_hist, Cbmax_Cat_Pres,
+                         Exp_Rich_hist,   Exp_Morph_hist,   Exp_Cat_Pres)
+
+Final_Rich_Morph_Plot <- wrap_plots(Final_Plots_List, ncol = 3) +
+  plot_layout(guides = "collect", axis_titles = "collect") +
+  plot_annotation(tag_levels = "a", tag_prefix = "(", tag_suffix = ")") &
+  guides(fill = guide_legend(nrow = 2, byrow = TRUE, title.position = "top")) &
+  theme(legend.direction  = "horizontal",
+        legend.position   = "bottom",
+        legend.key.size   = unit(0.35, "cm"),
+        legend.spacing.x  = unit(0.6, "cm"),
+        legend.box.spacing = unit(2, "mm"),
+        plot.tag          = element_text(size = 9, face = "bold"))
+
+Final_Rich_Morph_Plot
+
+ggsave2("./Plots/Diversity_Analysis/Final_Rich_Morph_Plot.jpeg",
+        plot = Final_Rich_Morph_Plot, height = 200, width = 180, units = "mm", dpi = 300)
+```
+
